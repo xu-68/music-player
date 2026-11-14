@@ -15,6 +15,14 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab = MusicTab.home
     @State private var presentation = PlayerPresentation()
+    @State private var miniPlayerFrame: CGRect?
+    @State private var compactArtwork: CGRect?
+    @State private var expandedArtwork: CGRect?
+
+    private var movingArtwork: Bool {
+        !reduceMotion && compactArtwork != nil && expandedArtwork != nil
+            && presentation.phase != .collapsed && presentation.phase != .expanded
+    }
     @State private var pendingNavigation: LibraryDestination?
     @State private var settings = false
     @State private var libraryPath: [LibraryDestination] = []
@@ -28,7 +36,10 @@ struct RootView: View {
     private var floatingDock: some View {
         VStack(spacing: 10) {
             if player.current != nil {
-                MiniPlayer(open: expandPlayer)
+                MiniPlayer(open: expandPlayer, hideArtwork: movingArtwork, artworkFrame: { compactArtwork = $0 })
+                    .onGeometryChange(for: CGRect.self) {
+                        $0.frame(in: .named("player-root"))
+                    } action: { miniPlayerFrame = $0 }
             }
             MusicTabBar(selection: $tab)
                 .frame(maxWidth: 260)
@@ -41,6 +52,8 @@ struct RootView: View {
         GeometryReader { geometry in
         let fullFrame = CGRect(x: 0, y: -geometry.safeAreaInsets.top, width: geometry.size.width,
                                height: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom)
+        let compactFrame = miniPlayerFrame ?? CGRect(x: 12, y: geometry.size.height - 124,
+                                                     width: max(0, geometry.size.width - 24), height: 58)
         ZStack(alignment: .bottom) {
             Color(uiColor: .systemBackground).ignoresSafeArea()
             TabView(selection: $tab) {
@@ -65,7 +78,9 @@ struct RootView: View {
             }.tint(MusicDesign.accent)
                 .overlay { Color.black.opacity(0.12 * presentation.progress).allowsHitTesting(false) }
                 .accessibilityHidden(presentation.isPresented).allowsHitTesting(!presentation.isPresented)
-            ZStack(alignment: .bottom) {
+            let compactFrame = miniPlayerFrame ?? CGRect(x: 12, y: geometry.size.height - 124,
+                                                     width: max(0, geometry.size.width - 24), height: 58)
+        ZStack(alignment: .bottom) {
                 DockArtworkGlow(track: player.current)
                     .frame(height: 200 + geometry.safeAreaInsets.bottom)
                     .offset(y: geometry.safeAreaInsets.bottom)
@@ -76,14 +91,26 @@ struct RootView: View {
             if player.current != nil {
                 NowPlayingView(presentation: presentation,
                                safeArea: geometry.safeAreaInsets,
-                               transitionTravel: fullFrame.height, close: closePlayer)
+                               transitionTravel: max(1, compactFrame.minY - fullFrame.minY),
+                               hideArtwork: movingArtwork, artworkFrame: { expandedArtwork = $0 },
+                               close: closePlayer)
                     .environment(presentation)
                     .frame(width: fullFrame.width, height: fullFrame.height)
                     .modifier(PlayerContainerTransform(progress: presentation.progress, motion: presentation,
-                                                       expanded: fullFrame,
+                                                       expanded: fullFrame, compact: compactFrame,
                                                        reduceMotion: reduceMotion))
                     .allowsHitTesting(presentation.isPresented && pendingNavigation == nil).accessibilityHidden(!presentation.isPresented)
                     .zIndex(2)
+            }
+        }
+        .overlay {
+            if !reduceMotion, player.current != nil, let compactArtwork, let expandedArtwork {
+                ArtworkView(track: player.current, radius: 0)
+                    .modifier(PlayerArtworkTransform(progress: presentation.progress, visible: movingArtwork,
+                                                      compact: compactArtwork,
+                                                      expanded: expandedArtwork.offsetBy(dx: fullFrame.minX, dy: fullFrame.minY)))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
         .coordinateSpace(name: "player-root")
@@ -195,6 +222,8 @@ private struct TabPressStyle: ButtonStyle {
 
 struct MiniPlayer: View {
     var open: () -> Void
+    var hideArtwork: Bool
+    var artworkFrame: (CGRect) -> Void
     @Environment(PlayerStore.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
@@ -203,6 +232,9 @@ struct MiniPlayer: View {
                 HStack(spacing: 10) {
                     ArtworkView(track: player.current, radius: 7)
                         .frame(width: 38, height: 38)
+                        .opacity(hideArtwork ? 0 : 1)
+                        .animation(nil, value: hideArtwork)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("player-root")) } action: { artworkFrame($0) }
                     VStack(alignment: .leading, spacing: 0) {
                         Text(player.current?.title ?? "").font(MusicTypography.compactHeadline)
                         Text(player.current?.artist ?? "").font(MusicTypography.caption)

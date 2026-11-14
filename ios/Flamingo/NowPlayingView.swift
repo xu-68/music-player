@@ -8,6 +8,8 @@ struct NowPlayingView: View {
     var presentation: PlayerPresentation
     var safeArea: EdgeInsets
     var transitionTravel: CGFloat
+    var hideArtwork: Bool
+    var artworkFrame: (CGRect?) -> Void
     var close: () -> Void
     @Environment(PlayerStore.self) private var player
     @Environment(LibraryStore.self) private var library
@@ -25,7 +27,7 @@ struct NowPlayingView: View {
             let landscape = proxy.size.width > proxy.size.height
             ZStack {
                 Color.black.ignoresSafeArea()
-                FlowingArtworkBackground(track: player.current, active: player.isPlaying && presentation.isPresented)
+                FlowingArtworkBackground(track: player.current, active: player.isPlaying && presentation.phase == .expanded)
                 Group {
                     if landscape {
                         VStack(spacing: 0) {
@@ -121,6 +123,10 @@ struct NowPlayingView: View {
                     .frame(width: side, height: side)
                     .scaleEffect(reduceMotion || player.isPlaying ? 1 : 0.94)
                     .animation(reduceMotion ? nil : PlayerMotion.artwork, value: player.isPlaying)
+                    .opacity(hideArtwork ? 0 : 1)
+                    .animation(nil, value: hideArtwork)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("player-content")) } action: { artworkFrame($0) }
+                    .onDisappear { artworkFrame(nil) }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle()).gesture(dismissGesture)
             }

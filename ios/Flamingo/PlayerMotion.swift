@@ -2,8 +2,6 @@ import Observation
 import SwiftUI
 
 enum PlayerMotion {
-    static let presentation = Animation.timingCurve(0.22, 0.8, 0.25, 1, duration: 0.42)
-    static let dismissal = Animation.timingCurve(0.3, 0, 0.65, 1, duration: 0.34)
     static let control = Animation.spring(response: 0.24, dampingFraction: 0.9)
     static let artwork = Animation.spring(response: 0.42, dampingFraction: 0.92)
     static let panel = Animation.easeOut(duration: 0.24)
@@ -33,9 +31,9 @@ enum PlayerPresentationPhase: Equatable { case collapsed, expanding, expanded, d
         let initialVelocity = abs(distance) > 0.001 ? max(-12, min(12, velocity / distance)) : 0
         let spring = Animation.interpolatingSpring(mass: 1, stiffness: returning ? 300 : 260,
                                                    damping: returning ? 34 : 32, initialVelocity: initialVelocity)
-        phase = expanded ? .expanding : .collapsing
-        withAnimation(reduceMotion ? PlayerMotion.reduced : interactive ? spring : expanded ? PlayerMotion.presentation : PlayerMotion.dismissal,
+        withAnimation(reduceMotion ? PlayerMotion.reduced : spring,
                       completionCriteria: .removed) {
+            phase = expanded ? .expanding : .collapsing
             progress = expanded ? 1 : 0
         } completion: { [weak self] in
             guard let self, self.generation == token else { return }
@@ -77,23 +75,57 @@ enum PlayerPresentationPhase: Equatable { case collapsed, expanding, expanded, d
     }
 }
 
-// Keep the page at its final size throughout the transition. Only translation,
-// edge rounding and a short fade change; interrupted drags sample the visible position.
+// Keep the controls laid out at full size as the visible panel grows from the dock.
 struct PlayerContainerTransform: AnimatableModifier {
     var progress: CGFloat
     var motion: PlayerPresentation
     var expanded: CGRect
+    var compact: CGRect
     var reduceMotion: Bool
     var animatableData: CGFloat {
         get { progress }
         set { progress = newValue; motion.renderedProgress = newValue }
     }
+
+    func body(content: Content) -> some View {
+        let p = min(1, max(0, progress))
+        let remaining = reduceMotion ? 0 : 1 - p
+        let top = expanded.minY + (compact.minY - expanded.minY) * remaining
+        let width = expanded.width + (compact.width - expanded.width) * remaining
+        let height = expanded.height + (compact.height - expanded.height) * remaining
+        let centerX = expanded.midX + (compact.midX - expanded.midX) * remaining
+
+        content
+            .opacity(reduceMotion ? Double(p) : Double(min(1, p / 0.28)))
+            .position(x: expanded.midX, y: top + expanded.height / 2)
+            .mask {
+                RoundedRectangle(cornerRadius: compact.height / 2 * remaining, style: .continuous)
+                    .frame(width: width, height: height)
+                    .position(x: centerX, y: top + height / 2)
+            }
+    }
+}
+
+struct PlayerArtworkTransform: AnimatableModifier {
+    var progress: CGFloat
+    var visible: Bool
+    var compact: CGRect
+    var expanded: CGRect
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
     func body(content: Content) -> some View {
         let p = min(1, max(0, progress))
         content
-            .clipShape(UnevenRoundedRectangle(topLeadingRadius: reduceMotion ? 0 : 28 * (1 - p),
-                                             topTrailingRadius: reduceMotion ? 0 : 28 * (1 - p)))
-            .opacity(reduceMotion ? Double(p) : Double(min(1, p * 5)))
-            .position(x: expanded.midX, y: expanded.midY + (reduceMotion ? 0 : expanded.height * (1 - p)))
+            .frame(width: compact.width + (expanded.width - compact.width) * p,
+                   height: compact.height + (expanded.height - compact.height) * p)
+            .clipShape(RoundedRectangle(cornerRadius: 7 + 9 * p, style: .continuous))
+            .opacity(visible ? 1 : 0)
+            .animation(nil, value: visible)
+            .position(x: compact.midX + (expanded.midX - compact.midX) * p,
+                      y: compact.midY + (expanded.midY - compact.midY) * p)
     }
 }
