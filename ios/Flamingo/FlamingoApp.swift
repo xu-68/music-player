@@ -1,7 +1,8 @@
 import SwiftUI
 
 enum AppPreferences {
-    static let defaults = ProcessInfo.processInfo.arguments.contains("--ui-testing")
+    static let isUITesting = ProcessInfo.processInfo.arguments.contains("--ui-testing")
+    static let defaults = isUITesting
         ? UserDefaults(suiteName: "org.flamingo.local.uitests")! : UserDefaults.standard
 }
 
@@ -13,25 +14,41 @@ enum AppPreferences {
     init() {
         PlayerPreferences.register()
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--ui-testing") { DemoLibrary.prepare() }
+        if AppPreferences.isUITesting { DemoLibrary.prepare() }
         #endif
-        let store = LibraryStore()
+        let deferBoot = !AppPreferences.isUITesting
+        let store = LibraryStore(deferLoad: deferBoot)
         _library = State(initialValue: store)
-        _player = State(initialValue: PlayerStore(library: store))
+        _player = State(initialValue: PlayerStore(library: store, deferRestore: deferBoot))
     }
+
     var body: some Scene {
         WindowGroup {
-            RootView().environment(library).environment(player).tint(MusicDesign.accent)
-                .font(MusicTypography.body)
+            RootView()
+                .environment(library)
+                .environment(player)
+                .tint(MusicDesign.accent)
                 .defaultAppStorage(AppPreferences.defaults)
-                .task { if AppPreferences.defaults.bool(forKey: "autoScanMusic") { await library.scanMusic(quiet: true) } }
-                .onChange(of: scenePhase) { _, phase in
-                    if phase != .active { PlayerHaptics.shared.releaseResources() }
-                    player.synchronizeSystemPlayback()
-                    if phase == .active && AppPreferences.defaults.bool(forKey: "autoScanMusic") {
-                        Task { await library.scanMusic(quiet: true) }
+                .task {
+                    await library.bootstrap()
+                    await player.bootstrap()
+                    if AppPreferences.defaults.bool(forKey: "autoScanMusic") {
+                        try? await Task.sleep(for: .milliseconds(700))
+                        guard !Task.isCancelled else { return }
+                        await library.scanMusic(quiet: true)
                     }
-                    if phase != .active { player.persistQueue(); Task { await library.saveNow() } }
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase != .active {
+                        PlayerHaptics.shared.releaseResources()
+                        player.persistQueue()
+                        Task { await library.saveNow() }
+                    } else {
+                        player.synchronizeSystemPlayback()
+                        if library.isLoaded && AppPreferences.defaults.bool(forKey: "autoScanMusic") {
+                            Task { await library.scanMusic(quiet: true) }
+                        }
+                    }
                 }
         }
     }

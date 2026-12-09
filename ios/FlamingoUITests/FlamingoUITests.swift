@@ -47,7 +47,7 @@ final class FlamingoUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["song-demo-0.wav"].exists)
         app.navigationBars.buttons.firstMatch.tap()
         app.buttons["tab-home"].tap()
-        app.buttons["Settings"].tap()
+        app.buttons["设置"].tap()
         let scanButton = app.buttons["scan-music"]
         for _ in 0..<8 where !scanButton.isHittable { app.swipeUp() }
         scanButton.tap()
@@ -59,7 +59,7 @@ final class FlamingoUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["song-demo-0.wav"].exists)
         app.navigationBars.buttons.firstMatch.tap()
         app.buttons["tab-home"].tap()
-        app.buttons["Settings"].tap()
+        app.buttons["设置"].tap()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 5))
         let automatic = app.switches["auto-scan-music"]
         let scan = app.buttons["scan-music"]
@@ -72,7 +72,7 @@ final class FlamingoUITests: XCTestCase {
     func testClassicScreensAndPlayer() {
         capture("01-home", verifyingDock: true)
         app.buttons["tab-library"].tap()
-        XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 5))
         capture("02-library", verifyingDock: true)
         app.buttons["mini-player"].tap()
         waitForExpandedPlayer()
@@ -86,9 +86,9 @@ final class FlamingoUITests: XCTestCase {
         capture("05-queue")
         app.buttons["close-player"].tap()
         XCTAssertTrue(app.buttons["mini-player"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["tab-search"].exists)
+        XCTAssertTrue(app.buttons["tab-search"].exists)
         app.buttons["library-songs"].tap()
-        XCTAssertTrue(app.navigationBars["Songs"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["歌曲"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.searchFields.firstMatch.exists)
         XCTAssertTrue(app.buttons["mini-player-next"].isHittable)
         capture("06-songs-search", verifyingDock: true)
@@ -144,7 +144,7 @@ final class FlamingoUITests: XCTestCase {
         capture("17-system-typography-lyrics")
         app.buttons["close-player"].tap()
         app.buttons["tab-home"].tap()
-        app.buttons["Settings"].tap()
+        app.buttons["设置"].tap()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["字体粗细"].exists)
         XCTAssertFalse(app.buttons["ExtraBold"].exists)
@@ -158,7 +158,7 @@ final class FlamingoUITests: XCTestCase {
     func testCreatePlaylistWithDuplicateSongsAndRestoreAfterRelaunch() {
         app.buttons["tab-library"].tap()
         app.buttons["library-playlists"].tap()
-        app.buttons["New Playlist"].tap()
+        app.buttons["new-playlist"].tap()
         let name = app.textFields["playlist-name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5)); name.tap(); name.typeText("Test playlist")
         app.buttons["playlist-add-songs"].tap()
@@ -200,7 +200,7 @@ final class FlamingoUITests: XCTestCase {
         app.buttons["close-player"].tap()
         let returned = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: app.buttons["mini-player"])
         XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 5), .completed)
-        app.buttons["Settings"].tap()
+        app.buttons["设置"].tap()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 5))
         capture("11-settings")
     }
@@ -272,7 +272,7 @@ final class FlamingoUITests: XCTestCase {
         app.buttons["close-player"].tap()
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: app.buttons["mini-player"])
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
-        XCTAssertTrue(app.navigationBars["Songs"].exists)
+        XCTAssertTrue(app.navigationBars["歌曲"].exists)
         capture("18-interactive-player-restored", verifyingDock: true)
     }
     func testAdaptiveScrubberSeeksAndWorksAfterReopening() {

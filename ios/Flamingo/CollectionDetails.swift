@@ -7,37 +7,116 @@ struct AlbumDetailView: View {
     @Environment(PlayerStore.self) private var player
     @State private var titleOrder = false
     @State private var descending = false
-    private var album: [Track] { library.albums.first { $0.first?.albumKey == albumKey } ?? [] }
+
+    private var album: [Track] { library.albumTracks(for: albumKey) }
     private var tracks: [Track] {
-        let sorted = titleOrder ? SongSort.title.sorted(album, descending: descending) : descending ? Array(album.reversed()) : album
-        return sorted
+        titleOrder
+            ? SongSort.title.sorted(album, descending: descending)
+            : (descending ? Array(album.reversed()) : album)
     }
+
+    private var firstTrack: Track? { album.first }
+    private var albumArtistName: String {
+        guard let first = firstTrack else { return "" }
+        return first.albumArtist.isEmpty ? first.artist : first.albumArtist
+    }
+
+    private var metadataLine: String {
+        var parts: [String] = []
+        if let genre = firstTrack?.genre, !genre.isEmpty { parts.append(genre) }
+        if let year = firstTrack?.year, !year.isEmpty { parts.append(String(year.prefix(4))) }
+        if album.contains(where: \.isLossless) { parts.append("无损") }
+        return parts.joined(separator: " · ")
+    }
+
+    private var totalMinutes: Int {
+        max(1, Int(album.reduce(0) { $0 + $1.duration } / 60))
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                CollectionHero(track: album.first, title: album.first?.album ?? "专辑",
-                               subtitle: album.first.map { $0.albumArtist.isEmpty ? $0.artist : $0.albumArtist } ?? "",
-                               detail: "\(album.count) 首歌曲 · \(Int(album.reduce(0) { $0 + $1.duration }) / 60) 分钟", tracks: tracks)
+                // Classic iOS 18 Apple Music centered Album Header
+                VStack(spacing: 10) {
+                    ArtworkView(track: firstTrack, radius: 10, tier: .full)
+                        .frame(width: 236, height: 236)
+                        .shadow(color: .black.opacity(0.22), radius: 22, y: 12)
+                        .padding(.top, 8)
+                        .padding(.bottom, 6)
+
+                    Text(firstTrack?.album ?? "专辑")
+                        .font(.system(size: 21, weight: .bold))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.primary)
+
+                    if !albumArtistName.isEmpty {
+                        NavigationLink {
+                            ArtistDetailView(artist: albumArtistName)
+                        } label: {
+                            Text(albumArtistName)
+                                .font(.system(size: 18, weight: .regular))
+                                .foregroundStyle(MusicDesign.accent)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if !metadataLine.isEmpty {
+                        Text(metadataLine)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    CollectionPlayButtons(tracks: tracks)
+                        .padding(.top, 10)
+                }
+                .padding(.horizontal, MusicDesign.pageInset)
+                .padding(.bottom, 20)
+
+                Divider().padding(.leading, MusicDesign.pageInset)
+
                 ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-                    HStack {
-                        TrackRow(track: track, showArtwork: false, number: track.trackNumber > 0 ? track.trackNumber : index + 1) { player.play(track, in: tracks) }
-                        Menu { TrackActions(track: track) } label: { Image(systemName: "ellipsis").frame(width: 36, height: 44) }
-                    }.padding(.horizontal, 22).contextMenu { TrackActions(track: track) }
-                    Divider().padding(.leading, 58)
+                    TrackRow(
+                        track: track,
+                        showArtwork: false,
+                        number: track.trackNumber > 0 ? track.trackNumber : index + 1
+                    ) {
+                        player.play(track, in: tracks)
+                    }
+                    .padding(.horizontal, MusicDesign.pageInset)
+                    .contextMenu { TrackActions(track: track) }
+                    Divider().padding(.leading, 56)
                 }
-            }.padding(.bottom, 24)
-        }.navigationTitle(album.first?.album ?? "专辑").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(album.allSatisfy(\.isFavorite) ? "取消收藏专辑" : "收藏专辑", systemImage: album.allSatisfy(\.isFavorite) ? "star.fill" : "star") { library.setFavorite(album.map(\.id), value: !album.allSatisfy(\.isFavorite)) }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Toggle("按标题排序", isOn: $titleOrder); Toggle("降序", isOn: $descending)
-                        CollectionActions(tracks: album)
-                    } label: { Image(systemName: "ellipsis") }
+
+                if !album.isEmpty {
+                    Text("\(album.count) 首歌曲，\(totalMinutes) 分钟")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, MusicDesign.pageInset)
+                        .padding(.top, 16)
+                        .padding(.bottom, 28)
                 }
             }
+        }
+        .navigationTitle(firstTrack?.album ?? "专辑")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(
+                    album.allSatisfy(\.isFavorite) ? "取消收藏专辑" : "收藏专辑",
+                    systemImage: album.allSatisfy(\.isFavorite) ? "star.fill" : "star"
+                ) {
+                    library.setFavorite(album.map(\.id), value: !album.allSatisfy(\.isFavorite))
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Toggle("按标题排序", isOn: $titleOrder)
+                    Toggle("降序", isOn: $descending)
+                    CollectionActions(tracks: album)
+                } label: { Image(systemName: "ellipsis.circle") }
+            }
+        }
     }
 }
 
@@ -45,82 +124,153 @@ struct ArtistDetailView: View {
     let artist: String
     @Environment(LibraryStore.self) private var library
     @Environment(PlayerStore.self) private var player
-    private var catalog: ArtistCatalog { ArtistCatalog.build(library.tracks, artist: artist, separators: ",") }
+
+    private var catalog: ArtistCatalog {
+        ArtistCatalog.build(library.tracks, artist: artist, separators: ",")
+    }
+
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
-                CollectionHero(track: catalog.songs.first, title: artist, subtitle: "", detail: "\(catalog.songs.count) 首歌曲", tracks: catalog.songs, artist: artist)
-                VStack(alignment: .leading, spacing: 12) {
-                    NavigationLink { SongsView(title: artist, ids: catalog.songs.map(\.id)) } label: {
-                        HStack { Text("歌曲").font(MusicTypography.title).foregroundStyle(Color.primary); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary) }
-                    }.buttonStyle(.plain)
-                    ForEach(Array(catalog.songs.prefix(5))) { track in
-                        TrackRow(track: track) { player.play(track, in: catalog.songs) }.contextMenu { TrackActions(track: track) }
+            LazyVStack(alignment: .leading, spacing: 24) {
+                ArtistHeroHeader(track: catalog.songs.first, artist: artist, tracks: catalog.songs)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    NavigationLink {
+                        SongsView(title: artist, ids: catalog.songs.map(\.id))
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("歌曲").font(.system(size: 22, weight: .bold)).foregroundStyle(.primary)
+                            Image(systemName: "chevron.right").font(.system(size: 15, weight: .bold)).foregroundStyle(.tertiary)
+                            Spacer()
+                        }
                     }
-                }.padding(.horizontal, 20)
+                    .buttonStyle(.plain)
+
+                    ForEach(Array(catalog.songs.prefix(5))) { track in
+                        TrackRow(track: track) { player.play(track, in: catalog.songs) }
+                            .contextMenu { TrackActions(track: track) }
+                        Divider().padding(.leading, 60)
+                    }
+                }
+                .padding(.horizontal, MusicDesign.pageInset)
+
                 releases("专辑", groups: catalog.albums)
                 releases("单曲与 EP", groups: catalog.singles)
                 releases("参与的专辑", groups: catalog.featured)
-            }.padding(.bottom, 24)
-        }.navigationTitle(artist).navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(library.snapshot.followedArtists.contains(artist) ? "取消关注" : "关注", systemImage: library.snapshot.followedArtists.contains(artist) ? "star.fill" : "star") { library.toggleFollow(artist) }
-                }
-                ToolbarItem(placement: .topBarTrailing) { Menu { CollectionActions(tracks: catalog.songs) } label: { Image(systemName: "ellipsis") } }
             }
+            .padding(.bottom, 28)
+        }
+        .navigationTitle(artist)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(
+                    library.snapshot.followedArtists.contains(artist) ? "取消关注" : "关注",
+                    systemImage: library.snapshot.followedArtists.contains(artist) ? "star.fill" : "star"
+                ) {
+                    library.toggleFollow(artist)
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu { CollectionActions(tracks: catalog.songs) } label: { Image(systemName: "ellipsis.circle") }
+            }
+        }
     }
+
     @ViewBuilder private func releases(_ title: String, groups: [[Track]]) -> some View {
         if !groups.isEmpty {
-            VStack(alignment: .leading, spacing: 14) {
-                Text(title).font(MusicTypography.title).padding(.horizontal, 20)
+            VStack(alignment: .leading, spacing: 12) {
+                Text(title)
+                    .font(.system(size: 22, weight: .bold))
+                    .padding(.horizontal, MusicDesign.pageInset)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 16) {
+                    LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(groups, id: \.first!.albumKey) { tracks in
                             if let track = tracks.first {
                                 NavigationLink { AlbumDetailView(albumKey: track.albumKey) } label: {
                                     VStack(alignment: .leading, spacing: 5) {
-                                        ArtworkView(track: track).frame(width: 156, height: 156)
-                                        Text(track.album).font(MusicTypography.body).foregroundStyle(Color.primary).lineLimit(1)
-                                        if let year = track.year { Text(String(year.prefix(4))).font(MusicTypography.caption).foregroundStyle(.secondary) }
-                                    }.frame(width: 156, alignment: .leading)
-                                }.buttonStyle(PressStyle())
+                                        ArtworkView(track: track, radius: 8, tier: .card)
+                                            .frame(width: 158, height: 158)
+                                        Text(track.album)
+                                            .font(.system(size: 15))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        if let year = track.year {
+                                            Text(String(year.prefix(4)))
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .frame(width: 158, alignment: .leading)
+                                }
+                                .buttonStyle(PressStyle())
                             }
                         }
-                    }.padding(.horizontal, 20)
+                    }
+                    .padding(.horizontal, MusicDesign.pageInset)
                 }
             }
         }
     }
 }
 
-struct CollectionHero: View {
+private struct ArtistHeroHeader: View {
     var track: Track?
-    var title: String
-    var subtitle: String
-    var detail: String
+    var artist: String
     var tracks: [Track]
-    var artist: String? = nil
     @Environment(PlayerStore.self) private var player
+
     var body: some View {
         ZStack(alignment: .bottom) {
-            GeometryReader { proxy in
-                if let image = ArtworkCache.shared.image(track?.artworkFilename) {
-                    Image(uiImage: image).resizable().scaledToFill().frame(width: proxy.size.width, height: proxy.size.height).clipped()
-                } else { Color(uiColor: .secondarySystemBackground) }
-                LinearGradient(stops: [.init(color: .black.opacity(0.22), location: 0), .init(color: .black.opacity(0.46), location: 0.4), .init(color: Color(uiColor: .systemBackground).opacity(0.92), location: 0.85), .init(color: Color(uiColor: .systemBackground), location: 1)], startPoint: .top, endPoint: .bottom)
-            }
-            VStack(spacing: 8) {
-                Text(title).font(MusicTypography.largeTitle).multilineTextAlignment(.center).foregroundStyle(.white).shadow(radius: 12)
-                if !subtitle.isEmpty { Text(subtitle).font(.title3).foregroundStyle(.white.opacity(0.8)) }
-                Text(detail).font(MusicTypography.subheadline).foregroundStyle(.secondary)
-                HStack(spacing: 32) {
-                    Button { if let first = tracks.randomElement() { player.play(first, in: tracks, shuffled: true) } } label: { Image(systemName: "shuffle").font(.system(size: 27)).frame(width: 55, height: 55) }.accessibilityLabel("随机播放")
-                    Button { if let first = tracks.first { player.play(first, in: tracks) } } label: { Image(systemName: "play.fill").font(.system(size: 29)).frame(width: 55, height: 55) }.accessibilityLabel("播放")
+            ArtworkView(track: track, radius: 0, tier: .full, showBorder: false, square: false)
+                .frame(maxWidth: .infinity)
+                .frame(height: 300)
+                .clipped()
+                .overlay {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black.opacity(0.08), location: 0),
+                            .init(color: .black.opacity(0.28), location: 0.55),
+                            .init(color: .black.opacity(0.72), location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
 
-                }.foregroundStyle(Color.primary).buttonStyle(PressStyle()).padding(.top, 18).disabled(tracks.isEmpty)
-            }.padding(24)
-        }.frame(height: min(468, max(320, UIScreen.main.bounds.height * 0.52)))
+            HStack(alignment: .bottom, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(artist)
+                        .font(.system(size: 32, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    Text("\(tracks.count) 首歌曲")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.78))
+                }
+                Spacer()
+                Button {
+                    if let first = tracks.first {
+                        player.play(first, in: tracks)
+                        PlayerHaptics.shared.discreteSelection()
+                    }
+                } label: {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(MusicDesign.accent, in: Circle())
+                        .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
+                }
+                .buttonStyle(PressStyle())
+                .disabled(tracks.isEmpty)
+                .accessibilityLabel("播放")
+            }
+            .padding(.horizontal, MusicDesign.pageInset)
+            .padding(.bottom, 18)
+        }
+        .frame(height: 300)
+        .clipped()
     }
 }
 
