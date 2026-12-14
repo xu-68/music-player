@@ -61,38 +61,65 @@ struct LibraryTabIcon: View {
 
 struct ArtworkView: View {
     var track: Track?
+    @State private var loaded: UIImage?
+    @State private var displayedName: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceArtworkMotion
+    var pixels = 1024
     var radius: CGFloat = 8
     var body: some View {
         GeometryReader { proxy in
             ZStack {
                 Color(uiColor: .secondarySystemBackground)
-                if let image = ArtworkCache.shared.image(track?.artworkFilename) {
+                if let image = loaded ?? ArtworkCache.shared.cached(track?.artworkFilename, pixels: pixels) {
                     Image(uiImage: image).resizable().scaledToFill()
-                        .id(track?.artworkFilename).transition(.opacity)
+                        .id(displayedName).transition(.opacity)
                 } else {
                     Image(systemName: "music.note").font(.system(size: max(18, proxy.size.width * 0.3), weight: .medium))
                         .foregroundStyle(MusicDesign.accent.opacity(0.7))
                 }
             }.frame(width: proxy.size.width, height: proxy.size.height)
-                .animation(.easeOut(duration: 0.2), value: track?.artworkFilename)
                 .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         }.aspectRatio(1, contentMode: .fit).accessibilityHidden(true)
+        .task(id: track?.artworkFilename) {
+            let name = track?.artworkFilename
+            let next = await ArtworkCache.shared.load(name, pixels: pixels)
+            guard !Task.isCancelled else { return }
+            let animate = loaded != nil && !reduceArtworkMotion && displayedName != name
+            withAnimation(animate ? .easeInOut(duration: 0.22) : nil) {
+                displayedName = name
+                loaded = next
+            }
+        }
     }
 }
 
 struct ArtworkTint: View {
     var track: Track?
+    @State private var loaded: UIImage?
+    @State private var displayedName: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceArtworkMotion
+    private let pixels = 160
     var body: some View {
         GeometryReader { proxy in
             ZStack {
                 Color.black
-                if let image = ArtworkCache.shared.image(track?.artworkFilename) {
+                if let image = loaded ?? ArtworkCache.shared.cached(track?.artworkFilename, pixels: pixels) {
                     Image(uiImage: image).resizable().scaledToFill()
                         .frame(width: proxy.size.width, height: proxy.size.height).blur(radius: 30)
                 }
                 Color.black.opacity(0.65)
             }.frame(width: proxy.size.width, height: proxy.size.height).clipped()
         }.allowsHitTesting(false).accessibilityHidden(true)
+        .task(id: track?.artworkFilename) {
+            let name = track?.artworkFilename
+            let next = await ArtworkCache.shared.load(name, pixels: pixels)
+            guard !Task.isCancelled else { return }
+            let animate = loaded != nil && !reduceArtworkMotion && displayedName != name
+            withAnimation(animate ? .easeInOut(duration: 0.22) : nil) {
+                displayedName = name
+                loaded = next
+            }
+        }
     }
 }
 
@@ -129,15 +156,29 @@ struct DockGlassStyle: ViewModifier {
 // Local cover light gives glass a real colored surface to sample, even on an empty library page.
 struct DockArtworkGlow: View {
     var track: Track?
+    @State private var loaded: UIImage?
+    @State private var displayedName: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceArtworkMotion
+    private let pixels = 160
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         GeometryReader { proxy in
-            if let image = ArtworkCache.shared.image(track?.artworkFilename) {
+            if let image = loaded ?? ArtworkCache.shared.cached(track?.artworkFilename, pixels: pixels) {
                 Image(uiImage: image).resizable().scaledToFill()
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .blur(radius: 45).saturation(1.3).opacity(scheme == .dark ? 0.3 : 0.18)
                     .mask { LinearGradient(colors: [.clear, .black.opacity(0.35), .black], startPoint: .top, endPoint: .bottom) }
                     .clipped()
+            }
+        }
+        .task(id: track?.artworkFilename) {
+            let name = track?.artworkFilename
+            let next = await ArtworkCache.shared.load(name, pixels: pixels)
+            guard !Task.isCancelled else { return }
+            let animate = loaded != nil && !reduceArtworkMotion && displayedName != name
+            withAnimation(animate ? .easeInOut(duration: 0.22) : nil) {
+                displayedName = name
+                loaded = next
             }
         }
     }
@@ -195,7 +236,9 @@ struct FlowingArtworkBackground: View {
                 lastTick = now
             }
         }.task(id: track?.artworkFilename) {
-            let palette = ArtworkPalette.colors(from: ArtworkCache.shared.image(track?.artworkFilename))
+            let image = await ArtworkCache.shared.load(track?.artworkFilename, pixels: 160)
+            guard !Task.isCancelled else { return }
+            let palette = ArtworkPalette.colors(from: image)
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.6)) { colors = palette }
         }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -300,7 +343,7 @@ struct TrackRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                if showArtwork { ArtworkView(track: track, radius: 5).frame(width: 48, height: 48) }
+                if showArtwork { ArtworkView(track: track, pixels: 160, radius: 5).frame(width: 48, height: 48) }
                 else if let number { Text("\(number)").font(.subheadline).foregroundStyle(.secondary).frame(width: 24) }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(track.title).font(MusicTypography.headline).foregroundStyle(player.current?.id == track.id ? MusicDesign.accent : .primary).lineLimit(1)

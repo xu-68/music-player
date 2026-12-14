@@ -2,6 +2,11 @@ import Observation
 import SwiftUI
 
 enum PlayerMotion {
+    static func reveal(_ progress: CGFloat) -> CGFloat {
+        let t = min(1, max(0, progress / 0.52))
+        return t * t * (3 - 2 * t)
+    }
+
     static let control = Animation.spring(response: 0.24, dampingFraction: 0.9)
     static let artwork = Animation.spring(response: 0.42, dampingFraction: 0.92)
     static let panel = Animation.easeOut(duration: 0.24)
@@ -96,7 +101,7 @@ struct PlayerContainerTransform: AnimatableModifier {
         let centerX = expanded.midX + (compact.midX - expanded.midX) * remaining
 
         content
-            .opacity(reduceMotion ? Double(p) : Double(min(1, p / 0.28)))
+            .opacity(reduceMotion ? Double(p) : Double(PlayerMotion.reveal(p)))
             .position(x: expanded.midX, y: top + expanded.height / 2)
             .mask {
                 RoundedRectangle(cornerRadius: compact.height / 2 * remaining, style: .continuous)
@@ -119,10 +124,13 @@ struct PlayerArtworkTransform: AnimatableModifier {
 
     func body(content: Content) -> some View {
         let p = min(1, max(0, progress))
+        let side = max(1, expanded.width)
+        let scale = max(1, compact.width + (side - compact.width) * p) / side
+        // The image keeps a constant layout throughout the flight.
         content
-            .frame(width: compact.width + (expanded.width - compact.width) * p,
-                   height: compact.height + (expanded.height - compact.height) * p)
-            .clipShape(RoundedRectangle(cornerRadius: 7 + 9 * p, style: .continuous))
+            .frame(width: side, height: side)
+            .clipShape(RoundedRectangle(cornerRadius: (7 + 9 * p) / scale, style: .continuous))
+            .scaleEffect(scale)
             .opacity(visible ? 1 : 0)
             .animation(nil, value: visible)
             .position(x: compact.midX + (expanded.midX - compact.midX) * p,

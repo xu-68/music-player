@@ -121,11 +121,11 @@ struct NowPlayingView: View {
                 let side = max(1, min(geometry.size.width, geometry.size.height))
                 ArtworkView(track: player.current, radius: 16)
                     .frame(width: side, height: side)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("player-content")) } action: { artworkFrame($0) }
                     .scaleEffect(reduceMotion || player.isPlaying ? 1 : 0.94)
                     .animation(reduceMotion ? nil : PlayerMotion.artwork, value: player.isPlaying)
                     .opacity(hideArtwork ? 0 : 1)
                     .animation(nil, value: hideArtwork)
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("player-content")) } action: { artworkFrame($0) }
                     .onDisappear { artworkFrame(nil) }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle()).gesture(dismissGesture)
@@ -151,6 +151,8 @@ struct NowPlayingView: View {
                 } label: { Text(player.current?.artist ?? "").font(panel == .artwork ? MusicTypography.body : .system(size: 18)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
+                .contentTransition(.opacity)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: player.current?.id)
             Button { if let track = player.current { library.toggleFavorite(track.id); PlayerHaptics.shared.discreteSelection() } } label: {
                 Image(systemName: player.current?.isFavorite == true ? "star.fill" : "star")
                     .font(.system(size: 23, weight: .regular)).frame(width: 36, height: 44)
@@ -284,10 +286,9 @@ struct LyricsView: View {
     @GestureState private var touching = false
     @Environment(\.scenePhase) private var scenePhase
     var body: some View {
-        TimelineView(.animation(minimumInterval: reduceMotion ? 0.1 : 1.0 / 60,
-                                paused: !isVisible || !player.isPlaying || scenePhase != .active)) { _ in
-            content(at: player.lyricPlaybackTime)
-        }
+        // Line selection follows the engine's periodic updates. Only the
+        // active word masks need a display-cadence media clock.
+        content(at: player.lyricPlaybackTime)
     }
 
     private func content(at time: Double) -> some View {
@@ -305,7 +306,7 @@ struct LyricsView: View {
                 ScrollViewReader { reader in
                     GeometryReader { proxy in
                         ScrollView {
-                            VStack(alignment: .leading, spacing: paragraphSpacing) {
+                            LazyVStack(alignment: .leading, spacing: paragraphSpacing) {
                                 ForEach(player.lines) { line in
                                     let active = focused.contains(line.id)
                                     Button {
@@ -398,6 +399,8 @@ private struct LyricPressStyle: ButtonStyle {
 }
 
 private struct LyricRowContent: View {
+    @Environment(PlayerStore.self) private var player
+    @Environment(\.scenePhase) private var scenePhase
     var line: LyricLine
     var active: Bool
     var time: Double
@@ -411,8 +414,15 @@ private struct LyricRowContent: View {
     var body: some View {
         VStack(alignment: right ? .trailing : .leading, spacing: 8) {
             if !line.words.isEmpty {
-                KaraokeLine(line: line, active: active, time: time, browsing: browsing,
-                            size: size, lineSpacing: lineSpacing, right: right)
+                if active && player.isPlaying && !reduceMotion && scenePhase == .active {
+                    TimelineView(.animation) { _ in
+                        KaraokeLine(line: line, active: true, time: player.lyricPlaybackTime, browsing: browsing,
+                                    size: size, lineSpacing: lineSpacing, right: right)
+                    }
+                } else {
+                    KaraokeLine(line: line, active: active, time: time, browsing: browsing,
+                                size: size, lineSpacing: lineSpacing, right: right)
+                }
             } else if line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 LyricCountdown(line: line, time: time, active: active)
             } else {
@@ -609,7 +619,7 @@ struct QueueView: View {
     private func queueRow(_ track: Track, current: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                ArtworkView(track: track, radius: 5).frame(width: 46, height: 46)
+                ArtworkView(track: track, pixels: 160, radius: 5).frame(width: 46, height: 46)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(track.title).font(MusicTypography.headline).lineLimit(1)
                     Text(current ? "正在播放 · \(track.artist)" : track.artist).font(MusicTypography.caption).foregroundStyle(.white.opacity(0.55)).lineLimit(1)

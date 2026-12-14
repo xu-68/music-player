@@ -45,26 +45,41 @@ import Observation
         return seconds.isFinite ? max(0, seconds) : position
     }
     var canGoNext: Bool {
-        var candidate = queue
-        return candidate.advance() && candidate.current.flatMap { library.track($0.trackID) } != nil
+        guard queue.current != nil else { return false }
+        let index = queue.index + 1
+        if index < queue.entries.count { return library.track(queue.entries[index].trackID) != nil }
+        return queue.repeatMode == .all && queue.entries.first.flatMap { library.track($0.trackID) } != nil
     }
     var canGoPrevious: Bool {
-        var candidate = queue
-        return candidate.previous() && candidate.current.flatMap { library.track($0.trackID) } != nil
+        guard queue.current != nil else { return false }
+        if queue.index > 0 { return library.track(queue.entries[queue.index - 1].trackID) != nil }
+        return queue.repeatMode == .all && queue.entries.last.flatMap { library.track($0.trackID) } != nil
     }
 
-    init(library: LibraryStore) {
+    @ObservationIgnored private var initialized = false
+    @ObservationIgnored private var lyricsTask: Task<Void, Never>?
+    @ObservationIgnored private var artworkTask: Task<Void, Never>?
+
+    init(library: LibraryStore, deferred: Bool = false) {
         self.library = library
+        guard !deferred else { return }
+        bootstrap(restored: AppPreferences.defaults.data(forKey: "playbackQueue").flatMap {
+            try? JSONDecoder().decode(PlaybackQueue.self, from: $0)
+        })
+    }
+
+    func bootstrap(restored: PlaybackQueue?) {
+        guard !initialized else { return }
+        initialized = true
         configureAudioSession()
         observeEngine()
         observeNotifications()
         configureRemoteCommands()
-        if let data = AppPreferences.defaults.data(forKey: "playbackQueue"),
-           let restored = try? JSONDecoder().decode(PlaybackQueue.self, from: data) {
+        if let restored {
             let position = AppPreferences.defaults.double(forKey: "playbackPosition")
             queue = restored
             for id in Set(queue.entries.map(\.trackID)) where library.track(id) == nil { queue.removeTrack(id) }
-            loadCurrent(autoplay: false)
+            loadCurrent(autoplay: false, restoring: true)
             seek(to: position)
         } else if let idString = AppPreferences.defaults.string(forKey: "lastTrack"), let id = UUID(uuidString: idString), library.track(id) != nil {
             queue.replace(with: [id]); loadCurrent(autoplay: false)
@@ -110,6 +125,7 @@ import Observation
         // A media-services reset must never restart audio without user input.
     }
     func synchronizeSystemPlayback() {
+        guard initialized else { return }
         tick()
         updateNowPlaying()
     }
@@ -173,11 +189,12 @@ import Observation
                 let actual = self.player.currentTime().seconds
                 if actual.isFinite { self.elapsed = max(0, actual) }
                 self.seekRevision &+= 1
-                self.persistQueue()
+                AppPreferences.defaults.set(self.elapsed, forKey: "playbackPosition")
                 self.updateNowPlaying()
             }
         }
-        persistQueue(); updateNowPlaying()
+        AppPreferences.defaults.set(elapsed, forKey: "playbackPosition")
+        updateNowPlaying()
     }
     func toggleShuffle() { queue.toggleShuffle(); persistQueue() }
     func cycleRepeat() { queue.repeatMode = queue.repeatMode.next; persistQueue() }
@@ -196,7 +213,19 @@ import Observation
     func clearUpcoming() { queue.clearUpcoming(); persistQueue() }
     func clearNextInQueue() { queue.clearNextInQueue(); persistQueue() }
     func selectQueueEntry(_ id: UUID) { queue.select(id); loadCurrent(autoplay: true) }
-    func refreshLyrics() { lines = current.map { library.lyrics(for: $0) } ?? [] }
+    func refreshLyrics() {
+        lyricsTask?.cancel()
+        if !lines.isEmpty { lines = [] }
+        guard let track = current else { return }
+        lyricsTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let parsed = await Task.detached(priority: .userInitiated) {
+                LibraryStore.readLyrics(track)
+            }.value
+            guard !Task.isCancelled, self?.current?.id == track.id else { return }
+            self?.lines = parsed
+        }
+    }
     func removeFromLibrary(_ id: UUID) {
         let wasCurrent = queue.current?.trackID == id
         guard library.deleteTrack(id) else { return }
@@ -272,21 +301,43 @@ import Observation
             }
         }
     }
+    @ObservationIgnored private var queueWrite: Task<Void, Never>?
+
+    private func persistAfterSwitch() {
+        queueWrite?.cancel()
+        let snapshot = queue
+        queueWrite = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let data = await Task.detached(priority: .utility) {
+                try? JSONEncoder().encode(snapshot)
+            }.value
+            guard !Task.isCancelled, let self, let data else { return }
+            AppPreferences.defaults.set(data, forKey: "playbackQueue")
+            AppPreferences.defaults.set(self.elapsed, forKey: "playbackPosition")
+        }
+        updateRemoteCommandAvailability()
+    }
+
     func persistQueue() {
+        guard initialized else { return }
+        queueWrite?.cancel()
         if let data = try? JSONEncoder().encode(queue) { AppPreferences.defaults.set(data, forKey: "playbackQueue") }
         AppPreferences.defaults.set(elapsed, forKey: "playbackPosition")
         updateRemoteCommandAvailability()
     }
 
-    private func loadCurrent(autoplay: Bool) {
+    private func loadCurrent(autoplay: Bool, restoring: Bool = false) {
         guard let track = current else { return }
         fadeTask?.cancel(); player.volume = 1
         let url = track.decodedFilename.map { LibraryPaths.decoded.appending(path: $0) } ?? LibraryPaths.audio.appending(path: track.filename)
         let item = AVPlayerItem(url: url)
         statusObservation?.invalidate()
         player.replaceCurrentItem(with: item)
-        elapsed = 0; duration = track.duration; isPlaying = false; pendingSeek = nil
-        persistQueue()
+        elapsed = 0; duration = track.duration; pendingSeek = nil
+        if !autoplay { isPlaying = false }
+        lastPersistedPosition = 0
+        if autoplay { persistAfterSwitch() }
+        else if !restoring { persistQueue() }
         refreshLyrics()
         AppPreferences.defaults.set(track.id.uuidString, forKey: "lastTrack")
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
@@ -303,10 +354,11 @@ import Observation
     private func tick() {
         let seconds = player.currentTime().seconds
         if seconds.isFinite {
-            if pendingSeek == nil { elapsed = seconds }
+            if pendingSeek == nil, seconds != elapsed { elapsed = seconds }
         }
-        if let value = player.currentItem?.duration.seconds, value.isFinite, value > 0 { duration = value }
-        if abs(elapsed - lastPersistedPosition) >= 5 { lastPersistedPosition = elapsed; persistQueue() }
+        if let value = player.currentItem?.duration.seconds, value.isFinite, value > 0, duration != value { duration = value }
+        if abs(elapsed - lastPersistedPosition) >= 5 { lastPersistedPosition = elapsed
+            AppPreferences.defaults.set(elapsed, forKey: "playbackPosition") }
         if ProcessInfo.processInfo.systemUptime - lastSystemSync >= 5 { updateNowPlaying() }
     }
     private func updateNowPlaying() {
@@ -327,8 +379,17 @@ import Observation
                                     MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0]
             if cachedArtworkName != track.artworkFilename {
                 cachedArtworkName = track.artworkFilename
-                cachedMediaArtwork = ArtworkCache.shared.image(track.artworkFilename).map { image in
-                    MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                artworkTask?.cancel()
+                cachedMediaArtwork = nil
+                if let name = track.artworkFilename {
+                    artworkTask = Task { [weak self] in
+                        guard let image = await ArtworkCache.shared.load(name, pixels: 640),
+                              !Task.isCancelled, let self, self.cachedArtworkName == name,
+                              self.current?.artworkFilename == name else { return }
+                        self.cachedMediaArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                        self.cachedNowPlayingInfo[MPMediaItemPropertyArtwork] = self.cachedMediaArtwork
+                        self.updateNowPlaying()
+                    }
                 }
             }
             cachedNowPlayingInfo[MPMediaItemPropertyArtwork] = cachedMediaArtwork
@@ -436,7 +497,7 @@ import Observation
         commands.previousTrackCommand.isEnabled = canGoPrevious
     }
     deinit {
-        fadeTask?.cancel(); sleepTask?.cancel()
+        fadeTask?.cancel(); sleepTask?.cancel(); lyricsTask?.cancel(); artworkTask?.cancel(); queueWrite?.cancel()
         statusObservation?.invalidate(); controlObservation?.invalidate(); rateObservation?.invalidate()
         for (command, target) in remoteTargets { command.removeTarget(target) }
         for observer in notifications { NotificationCenter.default.removeObserver(observer) }

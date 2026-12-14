@@ -1,6 +1,17 @@
 import FlamingoCore
 import SwiftUI
 
+private extension Range where Bound == Int {
+    func randomSample(limit: Int) -> [Int] {
+        var chosen: [Int] = []
+        for upper in (upperBound - Swift.min(count, limit))..<upperBound {
+            let index = Int.random(in: lowerBound...upper)
+            chosen.append(chosen.contains(index) ? upper : index)
+        }
+        return chosen.shuffled()
+    }
+}
+
 struct HomeView: View {
     var settingsAction: () -> Void
     @Environment(LibraryStore.self) private var library
@@ -11,7 +22,9 @@ struct HomeView: View {
     }
     var body: some View {
         Group {
-            if library.tracks.isEmpty {
+            if !library.loaded {
+                Color.clear
+            } else if library.tracks.isEmpty {
                 MusicEmptyState(title: "Your music lives here", message: "", symbol: "music.note.house")
             } else {
                 GeometryReader { proxy in
@@ -40,7 +53,7 @@ struct HomeView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .task(id: library.tracks.map(\.id)) {
-            if recommendationIDs.isEmpty || recommendationIDs.contains(where: { library.track($0) == nil }) { recommendationIDs = Array(library.tracks.shuffled().prefix(5).map(\.id)) }
+            if recommendationIDs.isEmpty || recommendationIDs.contains(where: { library.track($0) == nil }) { recommendationIDs = library.tracks.indices.randomSample(limit: 5).map { library.tracks[$0].id } }
         }
     }
 
@@ -201,7 +214,7 @@ struct ArtistsView: View {
             let tracks = library.tracks.filter { library.artists(for: $0).contains(artist) }
             NavigationLink { ArtistDetailView(artist: artist) } label: {
                 HStack(spacing: 14) {
-                    ArtworkView(track: tracks.first, radius: 100).frame(width: 54, height: 54)
+                    ArtworkView(track: tracks.first, pixels: 192, radius: 100).frame(width: 54, height: 54)
                     Text(artist).font(.title3)
                     if library.snapshot.followedArtists.contains(artist) { Image(systemName: "star.fill").font(MusicTypography.caption).foregroundStyle(MusicDesign.accent) }
                 }.padding(.vertical, 4)

@@ -15,22 +15,25 @@ enum AppPreferences {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--ui-testing") { DemoLibrary.prepare() }
         #endif
-        let store = LibraryStore()
+        let deferred = !ProcessInfo.processInfo.arguments.contains("--ui-testing")
+        let store = LibraryStore(deferred: deferred)
         _library = State(initialValue: store)
-        _player = State(initialValue: PlayerStore(library: store))
+        _player = State(initialValue: PlayerStore(library: store, deferred: deferred))
     }
     var body: some Scene {
         WindowGroup {
             RootView().environment(library).environment(player).tint(MusicDesign.accent)
                 .font(MusicTypography.body)
                 .defaultAppStorage(AppPreferences.defaults)
-                .task { if AppPreferences.defaults.bool(forKey: "autoScanMusic") { await library.scanMusic(quiet: true) } }
+                .task { await library.bootstrap(player: player) }
+                .task(id: library.loaded && scenePhase == .active) {
+                    guard library.loaded, scenePhase == .active, AppPreferences.defaults.bool(forKey: "autoScanMusic") else { return }
+                    do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+                    await library.scanMusic(quiet: true)
+                }
                 .onChange(of: scenePhase) { _, phase in
                     if phase != .active { PlayerHaptics.shared.releaseResources() }
                     player.synchronizeSystemPlayback()
-                    if phase == .active && AppPreferences.defaults.bool(forKey: "autoScanMusic") {
-                        Task { await library.scanMusic(quiet: true) }
-                    }
                     if phase != .active { player.persistQueue(); Task { await library.saveNow() } }
                 }
         }

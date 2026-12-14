@@ -42,6 +42,22 @@ import XCTest
         for key in keys { if let value = preferences[key] { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) } }
         player = nil; library = nil; track = nil
     }
+    func testDeferredRestoreProtectsQueueAndIndexesTracks() async throws {
+        await library.saveNow()
+        var saved = PlaybackQueue()
+        saved.replace(with: [track.id], startingAt: 0)
+        let data = try JSONEncoder().encode(saved)
+        AppPreferences.defaults.set(data, forKey: "playbackQueue")
+        let store = LibraryStore(deferred: true)
+        let engine = PlayerStore(library: store, deferred: true)
+        engine.persistQueue()
+        XCTAssertEqual(AppPreferences.defaults.data(forKey: "playbackQueue"), data)
+        await store.bootstrap(player: engine)
+        XCTAssertTrue(store.loaded)
+        XCTAssertEqual(engine.current?.id, track.id)
+        XCTAssertEqual(store.track(track.id)?.filename, track.filename)
+    }
+
     func testSleepAtEndOfTrackKeepsUpcomingEntry() async {
         player.setSleepTimer(mode: .endOfTrack)
         player.play(track, in: [track, track])

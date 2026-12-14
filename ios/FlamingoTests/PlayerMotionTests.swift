@@ -2,6 +2,18 @@ import XCTest
 @testable import Flamingo
 
 @MainActor final class PlayerMotionTests: XCTestCase {
+    func testDockAndPlayerUseComplementaryOpacities() {
+        XCTAssertEqual(PlayerMotion.reveal(-0.1), 0)
+        XCTAssertEqual(PlayerMotion.reveal(1.1), 1)
+        var previous: CGFloat = 0
+        for frame in 0...120 {
+            let alpha = PlayerMotion.reveal(CGFloat(frame) / 120)
+            XCTAssertGreaterThanOrEqual(alpha, previous)
+            XCTAssertLessThanOrEqual(alpha, 1)
+            previous = alpha
+        }
+    }
+
     func testThirtyPercentDragTracksFingerAndReversalWithoutASecondSpring() {
         let motion = PlayerPresentation()
         motion.settle(expanded: true, reduceMotion: false)

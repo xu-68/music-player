@@ -3,6 +3,7 @@ import CryptoKit
 import FlamingoCore
 import Observation
 import UIKit
+import ImageIO
 
 enum LibraryPaths {
     static let root = URL.documentsDirectory.appending(
@@ -82,6 +83,28 @@ actor AudioImporter {
         guard let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { return [] }
         return enumerator.compactMap { $0 as? URL }.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
     }
+    func scanChanges(against tracks: [Track]) throws -> [URL]? {
+        try LibraryPaths.prepare()
+        let files = try managedFiles()
+        // Sidecars must still be inspected even when all audio is unchanged.
+        if files.contains(where: { ["lrc", "ttml", "xml"].contains($0.pathExtension.lowercased()) }) {
+            return files
+        }
+        let audio = files.filter { Self.extensions.contains($0.pathExtension.lowercased()) }
+        guard audio.count == tracks.count else { return files }
+        var known = Dictionary(tracks.map { ($0.filename, $0) }, uniquingKeysWith: { first, _ in first })
+        let base = LibraryPaths.audio.standardizedFileURL.path + "/"
+        for url in audio {
+            let path = url.standardizedFileURL.path
+            guard path.hasPrefix(base),
+                  let track = known.removeValue(forKey: String(path.dropFirst(base.count))),
+                  let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+                  let modified = values.contentModificationDate, modified == track.modifiedAt,
+                  let size = values.fileSize, size == track.sourceByteCount else { return files }
+        }
+        return nil
+    }
+
     func managedFiles() throws -> [URL] {
         var failure: Error?
         guard let enumerator = FileManager.default.enumerator(at: LibraryPaths.audio,
@@ -253,23 +276,56 @@ actor AudioImporter {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var ready = true
 
-    init() {
-        do {
+    @ObservationIgnored private var positions: [UUID: Int] = [:]
+    private(set) var loaded = false
+    @ObservationIgnored private var scanning = false
+
+    private struct Restore {
+        var snapshot = LibrarySnapshot()
+        var index: [UUID: Int] = [:]
+        var queue: PlaybackQueue?
+
+        init() throws {
             try LibraryPaths.prepare()
             if FileManager.default.fileExists(atPath: LibraryPaths.database.path) {
                 snapshot = try JSONDecoder().decode(LibrarySnapshot.self, from: Data(contentsOf: LibraryPaths.database))
                 guard snapshot.version == 1 else { throw CocoaError(.coderReadCorrupt) }
                 snapshot.folders = []; snapshot.hiddenDirectories = []
-                // Rewrite the supported schema so retired history/statistics
-                // fields are removed even when automatic scanning is disabled.
-                scheduleSave()
             }
+            for (i, track) in snapshot.tracks.enumerated() { index[track.id] = i }
+            if let data = AppPreferences.defaults.data(forKey: "playbackQueue") {
+                queue = try? JSONDecoder().decode(PlaybackQueue.self, from: data)
+            }
+        }
+    }
+
+    init(deferred: Bool = false) {
+        ready = false
+        guard !deferred else { return }
+        apply(Result { try Restore() }, player: nil)
+    }
+
+    func bootstrap(player: PlayerStore) async {
+        guard !loaded else { return }
+        let result = await Task.detached(priority: .userInitiated) { Result { try Restore() } }.value
+        guard !loaded else { return }
+        apply(result, player: player)
+    }
+
+    private func apply(_ result: Result<Restore, Error>, player: PlayerStore?) {
+        do {
+            let value = try result.get()
+            positions = value.index
+            snapshot = value.snapshot
+            ready = true
+            player?.bootstrap(restored: value.queue)
+            loaded = true
         } catch {
             ready = false
             errorMessage = "资料库读取失败，为保护原有数据，已停止写入。请先备份应用 Documents/Flamingo：\(error.localizedDescription)"
         }
     }
-    var tracks: [Track] { snapshot.tracks.filter { !snapshot.hiddenDirectories.contains($0.sourceDirectory ?? "") } }
+    var tracks: [Track] { snapshot.hiddenDirectories.isEmpty ? snapshot.tracks : snapshot.tracks.filter { !snapshot.hiddenDirectories.contains($0.sourceDirectory ?? "") } }
     var playlists: [Playlist] { snapshot.playlists }
     func artists(for track: Track) -> [String] {
         let values = track.artist.components(separatedBy: CharacterSet(charactersIn: ","))
@@ -282,7 +338,7 @@ actor AudioImporter {
         else { snapshot.followedArtists.append(artist) }
         scheduleSave()
     }
-    func track(_ id: UUID) -> Track? { snapshot.tracks.first { $0.id == id } }
+    func track(_ id: UUID) -> Track? { positions[id].map { snapshot.tracks[$0] } }
     func tracks(for playlist: Playlist) -> [Track] {
         playlist.trackIDs.compactMap(track).filter { !snapshot.hiddenDirectories.contains($0.sourceDirectory ?? "") }
     }
@@ -314,24 +370,28 @@ actor AudioImporter {
         importing = true
         defer { importing = false; importProgress = "" }
         var report = ImportReport()
+        let sidecars = Dictionary(grouping: urls.filter {
+            ["ttml", "xml", "lrc"].contains($0.pathExtension.lowercased())
+        }, by: { $0.deletingPathExtension().lastPathComponent.lowercased() })
+        var filenames = Dictionary(snapshot.tracks.map { ($0.filename, $0.id) }, uniquingKeysWith: { first, _ in first })
         let audio = urls.filter { AudioImporter.extensions.contains($0.pathExtension.lowercased()) }
         for (index, url) in audio.enumerated() {
+            if index.isMultiple(of: 16) { await Task.yield() }
             importProgress = "\(index + 1) / \(audio.count) · \(url.lastPathComponent)"
             do {
                 let base = LibraryPaths.audio.resolvingSymlinksInPath().standardizedFileURL.path + "/"
                 let path = url.resolvingSymlinksInPath().standardizedFileURL.path
                 let values = try url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-                let unchanged = managed ? snapshot.tracks.first {
-                    $0.filename == String(path.dropFirst(base.count)) &&
-                    $0.modifiedAt == values.contentModificationDate && $0.sourceByteCount == values.fileSize
-                } : nil
+                let known = filenames[String(path.dropFirst(base.count))].flatMap { self.track($0) }
+                let unchanged = managed && known?.modifiedAt == values.contentModificationDate &&
+                    known?.sourceByteCount == values.fileSize ? known : nil
                 var track: Track
                 if let unchanged { track = unchanged }
                 else { track = try await importer.importAudio(url, systemOnly: AppPreferences.defaults.bool(forKey: "systemDecoderOnly"), managed: managed) }
                 track.sourceDirectory = url.deletingLastPathComponent().path
                 track.sourceFolderID = folderID
-                if let existing = snapshot.tracks.first(where: { $0.filename == track.filename }) {
-                    if managed, let i = snapshot.tracks.firstIndex(where: { $0.id == existing.id }) {
+                if let id = filenames[track.filename], let existing = self.track(id) {
+                    if managed, let i = positions[existing.id] {
                         track.id = existing.id; track.addedAt = existing.addedAt
                         track.isFavorite = existing.isFavorite
                         track.lyricsFilename = existing.lyricsFilename; track.manualLyrics = existing.manualLyrics
@@ -339,10 +399,15 @@ actor AudioImporter {
                         snapshot.tracks[i] = track
                     } else { track = existing }
                     report.duplicates += 1
-                } else { snapshot.tracks.append(track); report.imported += 1 }
+                } else {
+                    positions[track.id] = snapshot.tracks.count
+                    filenames[track.filename] = track.id
+                    snapshot.tracks.append(track)
+                    report.imported += 1
+                }
                 let stem = url.deletingPathExtension().lastPathComponent
                 let sourceDirectory = url.deletingLastPathComponent().standardizedFileURL
-                let candidates = urls.filter {
+                let candidates = (sidecars[stem.lowercased()] ?? []).filter {
                     $0.deletingPathExtension().lastPathComponent.caseInsensitiveCompare(stem) == .orderedSame &&
                     $0.deletingLastPathComponent().standardizedFileURL == sourceDirectory
                 }
@@ -374,10 +439,18 @@ actor AudioImporter {
         if !quiet || !report.failures.isEmpty { importMessage = report.message }
     }
     func scanMusic(quiet: Bool = false) async {
-        guard ready, !importing else { return }
+        guard ready, !importing, !scanning else { return }
+        scanning = true
+        defer { scanning = false }
         do {
-            try LibraryPaths.prepare()
-            let files = try await importer.managedFiles()
+            let files: [URL]
+            if quiet {
+                guard let changes = try await importer.scanChanges(against: snapshot.tracks) else { return }
+                files = changes
+            } else {
+                try LibraryPaths.prepare()
+                files = try await importer.managedFiles()
+            }
             await importFiles(files, quiet: quiet, managed: true)
         } catch { errorMessage = "扫描 Music 文件夹失败：\(error.localizedDescription)" }
     }
@@ -403,7 +476,8 @@ actor AudioImporter {
             return true
         } catch { return false }
     }
-    func lyrics(for track: Track) -> [LyricLine] {
+    func lyrics(for track: Track) -> [LyricLine] { Self.readLyrics(track) }
+    nonisolated static func readLyrics(_ track: Track) -> [LyricLine] {
         var sidecar: String?
         if let name = track.lyricsFilename, let data = try? Data(contentsOf: LibraryPaths.lyrics.appending(path: name)),
            let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) { sidecar = text }
@@ -464,6 +538,8 @@ actor AudioImporter {
             return false
         }
         snapshot.tracks.removeAll { $0.id == id }
+        positions.removeAll(keepingCapacity: true)
+        for (i, item) in snapshot.tracks.enumerated() { positions[item.id] = i }
         for i in snapshot.playlists.indices { snapshot.playlists[i].trackIDs.removeAll { $0 == id } }
         if let name = track.artworkFilename, !snapshot.tracks.contains(where: { $0.artworkFilename == name }) {
             try? FileManager.default.removeItem(at: LibraryPaths.artwork.appending(path: name))
@@ -481,6 +557,39 @@ actor AudioImporter {
     static let shared = ArtworkCache()
     private let cache = NSCache<NSString, UIImage>()
     private init() { cache.totalCostLimit = 32 * 1024 * 1024 }
+    private var requests: [String: Task<UIImage?, Never>] = [:]
+
+    func cached(_ name: String?, pixels: Int) -> UIImage? {
+        guard let name else { return nil }
+        return cache.object(forKey: "\(pixels):\(name)" as NSString)
+    }
+
+    func load(_ name: String?, pixels: Int) async -> UIImage? {
+        guard let name, !Task.isCancelled else { return nil }
+        if let hit = cached(name, pixels: pixels) { return hit }
+        let key = "\(pixels):\(name)"
+        if let pending = requests[key] { return await pending.value }
+        let url = LibraryPaths.artwork.appending(path: name)
+        let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: pixels
+            ]
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+            return UIImage(cgImage: cg)
+        }
+        requests[key] = task
+        let image = await task.value
+        requests[key] = nil
+        if let image, let cg = image.cgImage {
+            cache.setObject(image, forKey: key as NSString, cost: cg.bytesPerRow * cg.height)
+        }
+        return image
+    }
+
     func image(_ filename: String?) -> UIImage? {
         guard let filename else { return nil }
         if let image = cache.object(forKey: filename as NSString) { return image }

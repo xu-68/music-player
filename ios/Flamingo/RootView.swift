@@ -8,6 +8,18 @@ enum MusicTab: String, CaseIterable {
     var symbol: String { switch self { case .home: return "house.fill"; case .library: return "square.stack.fill" } }
 }
 
+private struct DockFade: AnimatableModifier {
+    var progress: CGFloat
+    var reduced: Bool
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+    func body(content: Content) -> some View {
+        content.opacity(Double(1 - (reduced ? progress : PlayerMotion.reveal(progress))))
+    }
+}
+
 struct RootView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(PlayerStore.self) private var player
@@ -78,15 +90,13 @@ struct RootView: View {
             }.tint(MusicDesign.accent)
                 .overlay { Color.black.opacity(0.12 * presentation.progress).allowsHitTesting(false) }
                 .accessibilityHidden(presentation.isPresented).allowsHitTesting(!presentation.isPresented)
-            let compactFrame = miniPlayerFrame ?? CGRect(x: 12, y: geometry.size.height - 124,
-                                                     width: max(0, geometry.size.width - 24), height: 58)
-        ZStack(alignment: .bottom) {
+            ZStack(alignment: .bottom) {
                 DockArtworkGlow(track: player.current)
                     .frame(height: 200 + geometry.safeAreaInsets.bottom)
                     .offset(y: geometry.safeAreaInsets.bottom)
                     .allowsHitTesting(false).accessibilityHidden(true)
                 floatingDock
-            }.opacity(1 - presentation.progress)
+            }.modifier(DockFade(progress: presentation.progress, reduced: reduceMotion))
                 .accessibilityHidden(presentation.isPresented).allowsHitTesting(!presentation.isPresented).zIndex(1)
             if player.current != nil {
                 NowPlayingView(presentation: presentation,
