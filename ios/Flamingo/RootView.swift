@@ -4,8 +4,8 @@ import UniformTypeIdentifiers
 import UIKit
 
 enum MusicTab: String, CaseIterable {
-    case home = "Home", library = "Library"
-    var symbol: String { switch self { case .home: return "house.fill"; case .library: return "square.stack.fill" } }
+    case home = "Home", library = "Library", search = "Search"
+    var symbol: String { switch self { case .home: return "house.fill"; case .library: return "square.stack.fill"; case .search: return "magnifyingglass" } }
 }
 
 private struct DockFade: AnimatableModifier {
@@ -54,7 +54,7 @@ struct RootView: View {
                     } action: { miniPlayerFrame = $0 }
             }
             MusicTabBar(selection: $tab)
-                .frame(maxWidth: 260)
+                .frame(maxWidth: 340)
         }.padding(.horizontal, 12).padding(.bottom, 6)
     }
 
@@ -87,6 +87,11 @@ struct RootView: View {
                 .toolbar(.hidden, for: .tabBar)
                 .tabItem { Label(MusicTab.library.rawValue, systemImage: MusicTab.library.symbol).accessibilityIdentifier("tab-library") }
                 .tag(MusicTab.library)
+                NavigationStack { SongSearchView() }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: player.current == nil ? 78 : 146).allowsHitTesting(false) }
+                    .toolbar(.hidden, for: .tabBar)
+                    .tabItem { Label(MusicTab.search.rawValue, systemImage: MusicTab.search.symbol) }
+                    .tag(MusicTab.search)
             }.tint(MusicDesign.accent)
                 .overlay { Color.black.opacity(0.12 * presentation.progress).allowsHitTesting(false) }
                 .accessibilityHidden(presentation.isPresented).allowsHitTesting(!presentation.isPresented)

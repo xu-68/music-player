@@ -93,7 +93,7 @@ struct LibraryView: View {
                 NavigationLink { PlaylistsView() } label: { LibraryCategory(title: "Playlists", symbol: "music.note.list") }.accessibilityIdentifier("library-playlists")
                 NavigationLink { ArtistsView() } label: { LibraryCategory(title: "Artists", symbol: "music.mic") }.accessibilityIdentifier("library-artists")
                 NavigationLink { AlbumsView() } label: { LibraryCategory(title: "Albums", symbol: "square.stack") }.accessibilityIdentifier("library-albums")
-                NavigationLink { SongsView(title: "Songs") } label: { LibraryCategory(title: "Songs", symbol: "music.note") }.accessibilityIdentifier("library-songs")
+                NavigationLink { SongsView(title: "Songs", showsSearch: false) } label: { LibraryCategory(title: "Songs", symbol: "music.note") }.accessibilityIdentifier("library-songs")
                 if library.tracks.isEmpty {
                     MusicEmptyState(title: "Your Library", message: "")
                         .frame(minHeight: 280)
@@ -166,8 +166,58 @@ struct CollectionPlayButtons: View {
     }
 }
 
+struct SongSearchView: View {
+    @Environment(LibraryStore.self) private var library
+    @Environment(PlayerStore.self) private var player
+    @State private var query = ""
+    @State private var results: [Track] = []
+    @State private var completed: String?
+
+    var body: some View {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tracks = term.isEmpty ? [] : library.tracks
+        List {
+            if completed == term && !results.isEmpty {
+                CollectionPlayButtons(tracks: results).listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 12, trailing: 20))
+                ForEach(results) { track in
+                    TrackRow(track: track) { player.play(track, in: results) }
+                        .accessibilityIdentifier("result-\(track.filename)")
+                        .contextMenu { TrackActions(track: track) }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollDismissesKeyboard(.immediately)
+        .navigationTitle("Search")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "歌曲、艺人或专辑")
+        .overlay {
+            if term.isEmpty {
+                MusicEmptyState(title: "搜索资料库", message: "输入歌曲、艺人或专辑名称。", symbol: "magnifyingglass")
+            } else if completed == term && results.isEmpty {
+                MusicEmptyState(title: "No Results", message: "试试其他歌曲、艺人或专辑名称。", symbol: "magnifyingglass")
+            }
+        }
+        .task(id: Request(term: term, tracks: tracks)) {
+            guard !term.isEmpty else { completed = nil; results = []; return }
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            let work = Task.detached(priority: .userInitiated) { Track.search(term, in: tracks) }
+            let matches = await withTaskCancellationHandler(operation: { await work.value }, onCancel: { work.cancel() })
+            guard !Task.isCancelled else { return }
+            results = matches
+            completed = term
+        }
+    }
+
+    private struct Request: Equatable {
+        let term: String
+        let tracks: [Track]
+    }
+}
+
 struct SongsView: View {
     var title: String
+    var showsSearch = true
     var ids: [UUID]? = nil
     var favoritesOnly = false
     @Environment(LibraryStore.self) private var library
@@ -182,7 +232,12 @@ struct SongsView: View {
         return source.filter { (!favoritesOnly || $0.isFavorite) && $0.matches(query) }
     }
     var body: some View {
-        List {
+        if showsSearch { songList.searchable(text: $query, prompt: "歌曲、艺人或专辑") }
+        else { songList }
+    }
+    private var songList: some View {
+        let tracks = self.tracks
+        return List {
             if !tracks.isEmpty { CollectionPlayButtons(tracks: tracks).listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 12, trailing: 20)) }
             ForEach(tracks) { track in
                 TrackRow(track: track) { player.play(track, in: tracks) }
@@ -191,7 +246,7 @@ struct SongsView: View {
                     .swipeActions(edge: .trailing) { Button("删除", role: .destructive) { pendingDeletion = track; showingDeletion = true }.accessibilityIdentifier("delete-song") }
                     .swipeActions(edge: .leading) { Button { library.toggleFavorite(track.id) } label: { Label("收藏", systemImage: track.isFavorite ? "star.slash" : "star") }.tint(MusicDesign.accent) }
             }
-        }.listStyle(.plain).navigationTitle(title).searchable(text: $query, prompt: "歌曲、艺人或专辑")
+        }.listStyle(.plain).navigationTitle(title)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { SongSortMenu(sort: $songSort, descending: $descending) } }
             .overlay { if tracks.isEmpty { MusicEmptyState(title: query.isEmpty ? "No Songs Yet" : "No Results", message: query.isEmpty ? "这里会显示你导入的音乐。" : "试试其他歌曲、艺人或专辑名称。", symbol: query.isEmpty ? "music.note" : "magnifyingglass") } }
             .confirmationDialog("删除这首歌曲及音乐源文件？", isPresented: $showingDeletion,

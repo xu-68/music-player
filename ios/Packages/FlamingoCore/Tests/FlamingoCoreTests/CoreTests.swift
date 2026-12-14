@@ -2,6 +2,15 @@ import XCTest
 @testable import FlamingoCore
 
 final class CoreTests: XCTestCase {
+    func testSongSearchRankingAndMultipleFields() {
+        let a = Track(title: "Blue", artist: "林", album: "沿岸", filename: "a")
+        let b = Track(title: "Blue Sky", filename: "b")
+        let c = Track(title: "Wave", artist: "Blue", filename: "c")
+        XCTAssertEqual(Track.search(" blue ", in: [c, b, a]), [a, b, c])
+        XCTAssertEqual(Track.search("林  沿岸", in: [b, a]), [a])
+        XCTAssertTrue(Track.search("  ", in: [a]).isEmpty)
+    }
+
     func testLRCFractionsTranslationsAndOffset() {
         let lines = LyricsParser.parse("[offset:-200]\n[00:01.250]Hello\n[00:01.250]你好\n[00:05]World\n[00:09.500]")
         XCTAssertEqual(lines.count, 3)

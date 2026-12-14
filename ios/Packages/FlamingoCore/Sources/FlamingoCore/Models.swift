@@ -50,6 +50,20 @@ public struct Track: Codable, Identifiable, Hashable, Sendable {
     public var isLossless: Bool {
         ["flac", "wav", "aiff", "aif", "ape", "wv", "tta", "tak"].contains((filename as NSString).pathExtension.lowercased()) || codec?.lowercased() == "alac"
     }
+    public static func search(_ query: String, in tracks: [Track]) -> [Track] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tokens = term.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard !tokens.isEmpty else { return [] }
+        var exact: [Track] = [], titles: [Track] = [], other: [Track] = []
+        for track in tracks {
+            if Task.isCancelled { return [] }
+            if track.title.localizedCaseInsensitiveCompare(term) == .orderedSame { exact.append(track) }
+            else if track.title.localizedStandardContains(term) { titles.append(track) }
+            else if tokens.allSatisfy({ track.matches($0) }) { other.append(track) }
+        }
+        return exact + titles + other
+    }
+
     public func matches(_ query: String) -> Bool {
         query.isEmpty || [title, artist, album, albumArtist, genre ?? "", composer ?? "", writer ?? "", author ?? "", year ?? ""].contains { $0.localizedStandardContains(query) }
     }
