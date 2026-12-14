@@ -125,12 +125,27 @@ struct ArtworkTint: View {
 
 // A shared translucent body with soft, directional edge reflections.
 struct DockGlassStyle: ViewModifier {
+    var interactive = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    func body(content: Content) -> some View {
+    @ViewBuilder func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), !reduceTransparency, contrast != .increased {
+            content.glassEffect(.regular.interactive(interactive && !reduceMotion), in: Capsule())
+        } else {
+            fallback(content)
+        }
+        #else
+        fallback(content)
+        #endif
+    }
+
+    private func fallback(_ content: Content) -> some View {
         content
             .background {
-                if reduceTransparency {
+                if reduceTransparency || contrast == .increased {
                     Capsule().fill(Color(uiColor: .secondarySystemBackground))
                 } else {
                     Capsule().fill(.ultraThinMaterial)
@@ -150,6 +165,36 @@ struct DockGlassStyle: ViewModifier {
                     .allowsHitTesting(false)
             }
             .shadow(color: .black.opacity(scheme == .dark ? 0.22 : 0.1), radius: 14, y: 5)
+    }
+}
+
+// Keep each optical group local so distant controls never merge.
+struct GlassCluster<Content: View>: View {
+    let spacing: CGFloat
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { content() }
+        } else { content() }
+        #else
+        content()
+        #endif
+    }
+}
+
+struct GlassPress: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    var compact = false
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(Capsule())
+            .background {
+                Capsule().fill(.primary.opacity(configuration.isPressed ? 0.1 : 0))
+                    .overlay(Capsule().strokeBorder(.white.opacity(configuration.isPressed ? 0.32 : 0), lineWidth: 0.7))
+            }
+            .scaleEffect(configuration.isPressed && !reduced ? (compact ? 0.91 : 0.985) : 1)
+            .animation(reduced ? nil : .spring(response: 0.25, dampingFraction: 0.78), value: configuration.isPressed)
     }
 }
 

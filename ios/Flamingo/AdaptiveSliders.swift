@@ -55,6 +55,44 @@ final class AdaptiveScrubberControl: UIControl {
     var displayedValue: Double = 0 { didSet { setNeedsLayout() } }
     private let track = UIView()
     private let fill = UIView()
+    private let lens = UIVisualEffectView()
+    private var lastTouchTime: TimeInterval = 0
+    private let restingLens = CGAffineTransform(scaleX: 0.56, y: 0.57)
+
+    private func configureLens() {
+        lens.bounds.size = CGSize(width: 34, height: 22)
+        lens.layer.cornerRadius = 11
+        lens.clipsToBounds = true
+        lens.layer.borderWidth = 0.9
+        lens.layer.borderColor = UIColor.white.withAlphaComponent(0.7).cgColor
+        lens.isUserInteractionEnabled = false
+        lens.transform = restingLens
+        lens.contentView.backgroundColor = UIColor.white.withAlphaComponent(0.5)
+        addSubview(lens)
+        for name in [UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+                     UIAccessibility.darkerSystemColorsStatusDidChangeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(materialChanged(_:)), name: name, object: nil)
+        }
+        refreshMaterial()
+    }
+
+    @objc private func materialChanged(_ note: Notification) { refreshMaterial() }
+
+    private func refreshMaterial() {
+        lens.backgroundColor = .clear
+        if UIAccessibility.isReduceTransparencyEnabled || UIAccessibility.isDarkerSystemColorsEnabled {
+            lens.effect = nil
+            lens.backgroundColor = .white
+            return
+        }
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            lens.effect = UIGlassEffect(style: .regular)
+            return
+        }
+        #endif
+        lens.effect = UIBlurEffect(style: .systemThinMaterialLight)
+    }
     private var animator: UIViewPropertyAnimator?
     private var generation = UUID()
     private var boundary = ScrubberBoundaryFeedback()
@@ -77,7 +115,7 @@ final class AdaptiveScrubberControl: UIControl {
         fill.clipsToBounds = true
         track.clipsToBounds = true
         track.isUserInteractionEnabled = false
-        track.addSubview(fill); addSubview(track)
+        track.addSubview(fill); addSubview(track); configureLens()
         backgroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.invalidateInteraction(notify: true) }
         }
@@ -90,10 +128,14 @@ final class AdaptiveScrubberControl: UIControl {
         track.center = CGPoint(x: bounds.midX, y: bounds.midY)
         let fraction = total > 0 && displayedValue.isFinite ? min(1, max(0, displayedValue / total)) : 0
         fill.frame = CGRect(x: 0, y: 0, width: track.bounds.width * fraction, height: track.bounds.height)
+        let inset = min(bounds.width / 2, 9)
+        lens.center = CGPoint(x: inset + max(0, bounds.width - 2 * inset) * CGFloat(fraction), y: bounds.midY)
+        lens.isHidden = !isEnabled
         fill.layer.cornerRadius = min(track.bounds.height, fill.bounds.width) / 2
     }
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         guard trackedTouch == nil, startInteraction(at: fraction(for: touch)) else { return false }
+        lastTouchTime = touch.timestamp
         trackedTouch = touch
         return true
     }
@@ -108,6 +150,20 @@ final class AdaptiveScrubberControl: UIControl {
     }
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         guard trackedTouch === touch else { return false }
+        if !UIAccessibility.isReduceMotionEnabled {
+            let dx = touch.location(in: self).x - touch.previousLocation(in: self).x
+            let dt = max(1.0 / 120, touch.timestamp - lastTouchTime)
+            lastTouchTime = touch.timestamp
+            let stretch = min(0.24, abs(dx) / CGFloat(dt) / 5200)
+            // Replace a single, short compositor animation instead of queuing
+            // a new layout or display link for every touch sample.
+            let pulse = CABasicAnimation(keyPath: "transform")
+            pulse.fromValue = NSValue(caTransform3D: CATransform3DMakeScale(1 + stretch, 1 - stretch * 0.42, 1))
+            pulse.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+            pulse.duration = 0.17
+            pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            lens.layer.add(pulse, forKey: "scrub-stretch")
+        }
         return moveInteraction(to: fraction(for: touch))
     }
     @discardableResult func moveInteraction(to fraction: Double) -> Bool {
@@ -162,18 +218,26 @@ final class AdaptiveScrubberControl: UIControl {
         generation = UUID()
         if animator?.state == .active { animator?.stopAnimation(true) }
         animator = nil
+        lens.layer.removeAllAnimations()
+        lens.transform = restingLens
+        lens.contentView.backgroundColor = UIColor.white.withAlphaComponent(0.5)
         track.transform = .identity
         phase = .idle
         boundary = ScrubberBoundaryFeedback()
         if interrupted, notify { cancelled?() }
     }
     private func animateTrack(active: Bool) {
+        lens.layer.removeAnimation(forKey: "scrub-stretch")
         let token = UUID(); generation = token
         if animator?.state == .active {
             animator?.stopAnimation(false); animator?.finishAnimation(at: .current)
         }
         let next = SliderMotion.animator { [weak self] in
-            self?.track.transform = active ? CGAffineTransform(scaleX: 1, y: SliderMotion.activeScale) : .identity
+            guard let self else { return }
+            let grow = active && !UIAccessibility.isReduceMotionEnabled
+            self.lens.transform = grow ? .identity : self.restingLens
+            self.lens.contentView.backgroundColor = UIColor.white.withAlphaComponent(active ? 0.12 : 0.5)
+            self.track.transform = grow ? CGAffineTransform(scaleX: 1, y: SliderMotion.activeScale) : .identity
         }
         next.addCompletion { [weak self] _ in
             guard let self, self.generation == token else { return }
@@ -254,11 +318,24 @@ final class AdaptiveVolumeContainer: UIView {
         volume.tintColor = .white.withAlphaComponent(0.75)
         volume.accessibilityLabel = "系统音量"
         accessibilityIdentifier = "system-volume"
-        let thumb = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
-        for state: UIControl.State in [.normal, .highlighted] {
-            volume.setVolumeThumbImage(thumb, for: state)
-            volume.setMinimumVolumeSliderImage(Self.trackImage(.white.withAlphaComponent(0.8)), for: state)
-            volume.setMaximumVolumeSliderImage(Self.trackImage(.white.withAlphaComponent(0.22)), for: state)
+        // Keep system volume tracking and the native iOS 26 slider intact.
+        if #available(iOS 26.0, *) {
+            volume.tintColor = .white
+        } else {
+            for state: UIControl.State in [.normal, .highlighted] {
+                let pressed = state == .highlighted && !UIAccessibility.isReduceMotionEnabled
+                let thumb = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 14)).image { _ in
+                    let rect = CGRect(x: pressed ? 0.5 : 3, y: 1, width: pressed ? 23 : 18, height: 12)
+                    let shape = UIBezierPath(roundedRect: rect, cornerRadius: 6)
+                    UIColor.white.withAlphaComponent(UIAccessibility.isReduceTransparencyEnabled ? 1 : (pressed ? 0.4 : 0.8)).setFill()
+                    shape.fill()
+                    UIColor.white.withAlphaComponent(0.88).setStroke()
+                    shape.stroke()
+                }
+                volume.setVolumeThumbImage(thumb, for: state)
+                volume.setMinimumVolumeSliderImage(Self.trackImage(.white.withAlphaComponent(0.8)), for: state)
+                volume.setMaximumVolumeSliderImage(Self.trackImage(.white.withAlphaComponent(0.22)), for: state)
+            }
         }
         addSubview(volume)
         observer.cancelsTouchesInView = false
@@ -276,7 +353,7 @@ final class AdaptiveVolumeContainer: UIView {
     override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: 44) }
     override func layoutSubviews() {
         super.layoutSubviews()
-        volume.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: 20)
+        volume.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: 32)
         volume.center = CGPoint(x: bounds.midX, y: bounds.midY)
     }
     private static func trackImage(_ color: UIColor) -> UIImage {
@@ -306,8 +383,12 @@ final class AdaptiveVolumeContainer: UIView {
         if animator?.state == .active {
             animator?.stopAnimation(false); animator?.finishAnimation(at: .current)
         }
+        if #available(iOS 26.0, *) {
+            if !active { phase = .idle }
+            return
+        }
         let next = SliderMotion.animator { [weak self] in
-            self?.volume.transform = active ? CGAffineTransform(scaleX: 1, y: SliderMotion.activeScale) : .identity
+            self?.volume.transform = active && !UIAccessibility.isReduceMotionEnabled ? CGAffineTransform(scaleX: 1, y: SliderMotion.activeScale) : .identity
         }
         next.addCompletion { [weak self] _ in
             guard let self, self.generation == token else { return }

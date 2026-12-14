@@ -2,6 +2,18 @@ import XCTest
 @testable import Flamingo
 
 @MainActor final class PlayerMotionTests: XCTestCase {
+    func testMiniPlayerLiftCanOpenOrReturn() {
+        for (prediction, target) in [(CGFloat(-180), CGFloat(1)), (-20, 0)] {
+            let motion = PlayerPresentation()
+            motion.drag(translation: -60, travel: 400)
+            XCTAssertEqual(motion.progress, 0.15, accuracy: 0.001)
+            motion.endDrag(predictedTranslation: prediction, travel: 400, reduceMotion: false)
+            XCTAssertEqual(motion.progress, target)
+            XCTAssertNotEqual(motion.phase, .dragging)
+            motion.reset()
+        }
+    }
+
     func testDockAndPlayerUseComplementaryOpacities() {
         XCTAssertEqual(PlayerMotion.reveal(-0.1), 0)
         XCTAssertEqual(PlayerMotion.reveal(1.1), 1)

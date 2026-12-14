@@ -2,6 +2,67 @@ import XCTest
 @testable import FlamingoCore
 
 final class CoreTests: XCTestCase {
+    private func mixTracks(_ count: Int) -> [Track] {
+        (0..<count).map { Track(title: "Song \($0)", artist: "Artist \($0)", filename: "\($0).wav") }
+    }
+
+    func testDailyMixFourAMAndPersistence() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        let start = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 4)))
+        let tracks = mixTracks(40)
+        var mix = DailyMix()
+        let first = mix.picks(from: tracks, followed: [], at: start.addingTimeInterval(-1), calendar: calendar)
+        let data = try JSONEncoder().encode(mix)
+        var restored = try JSONDecoder().decode(DailyMix.self, from: data)
+        XCTAssertEqual(restored.picks(from: tracks, followed: [], at: start.addingTimeInterval(-1), calendar: calendar), first)
+        var seen = Set(first)
+        XCTAssertEqual(seen.count, 10)
+        for offset in 0..<3 {
+            let date = start.addingTimeInterval(Double(offset * 86400))
+            let ids = restored.picks(from: tracks, followed: [], at: date, calendar: calendar)
+            XCTAssertEqual(ids.count, 10)
+            XCTAssertTrue(seen.isDisjoint(with: ids))
+            seen.formUnion(ids)
+        }
+        XCTAssertEqual(seen.count, 40)
+    }
+
+    func testDailyMixShortLibraryAndReplacement() {
+        var mix = DailyMix()
+        let tracks = mixTracks(15)
+        let now = Date()
+        let small = mix.picks(from: Array(tracks.prefix(4)), followed: [], at: now)
+        XCTAssertEqual(Set(small).count, 4)
+        let full = mix.picks(from: tracks, followed: [], at: now)
+        XCTAssertEqual(Array(full.prefix(4)), small)
+        XCTAssertEqual(Set(full).count, 10)
+        let remaining = tracks.filter { $0.id != full.first }
+        let patched = mix.picks(from: remaining, followed: [], at: now)
+        XCTAssertEqual(Array(patched.prefix(9)), Array(full.dropFirst()))
+        XCTAssertEqual(Set(patched).count, 10)
+        XCTAssertTrue(Set(patched).isSubset(of: Set(remaining.map(\.id))))
+    }
+
+    func testDailyMixFeedbackAndArtistDiversity() {
+        var mix = DailyMix()
+        var tracks = mixTracks(12)
+        let now = Date()
+        tracks[0].artist = tracks[1].artist
+        for _ in 0..<8 {
+            mix.record(.finished, id: tracks[0].id, at: now)
+            mix.record(.skipped, id: tracks[2].id, at: now)
+        }
+        tracks[3].isFavorite = true
+        let ids = mix.picks(from: tracks, followed: [tracks[4].artist], at: now)
+        XCTAssertTrue(ids.contains(tracks[0].id))
+        XCTAssertFalse(ids.contains(tracks[1].id))
+        XCTAssertFalse(ids.contains(tracks[2].id))
+        XCTAssertTrue(ids.contains(tracks[3].id))
+        XCTAssertTrue(ids.contains(tracks[4].id))
+        XCTAssertEqual(Set(tracks.filter { ids.contains($0.id) }.map(\.artist)).count, 10)
+    }
+
     func testSongSearchRankingAndMultipleFields() {
         let a = Track(title: "Blue", artist: "林", album: "沿岸", filename: "a")
         let b = Track(title: "Blue Sky", filename: "b")

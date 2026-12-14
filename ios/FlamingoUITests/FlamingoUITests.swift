@@ -91,11 +91,12 @@ final class FlamingoUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Songs"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.searchFields.firstMatch.exists)
         app.buttons["tab-search"].tap()
-        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
+        let field = app.textFields["song-search-input"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["mini-player-next"].isHittable)
         capture("06-songs-search", verifyingDock: true)
-        app.searchFields.firstMatch.tap()
-        app.searchFields.firstMatch.typeText("Studio")
+        field.tap()
+        field.typeText("Studio")
         XCTAssertTrue(app.buttons["result-demo-0.wav"].waitForExistence(timeout: 5))
     }
     func testPlaybackAndSeekFromLyrics() {

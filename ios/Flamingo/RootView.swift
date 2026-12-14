@@ -27,6 +27,8 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab = MusicTab.home
     @State private var presentation = PlayerPresentation()
+    @State private var liftingMini = false
+    @GestureState private var trackingMini = false
     @State private var miniPlayerFrame: CGRect?
     @State private var compactArtwork: CGRect?
     @State private var expandedArtwork: CGRect?
@@ -46,6 +48,12 @@ struct RootView: View {
     private func closePlayer() { presentation.settle(expanded: false, reduceMotion: reduceMotion) }
 
     private var floatingDock: some View {
+        GlassCluster(spacing: 4) {
+            dockControls
+        }
+    }
+
+    private var dockControls: some View {
         VStack(spacing: 10) {
             if player.current != nil {
                 MiniPlayer(open: expandPlayer, hideArtwork: movingArtwork, artworkFrame: { compactArtwork = $0 })
@@ -129,8 +137,39 @@ struct RootView: View {
             }
         }
         .coordinateSpace(name: "player-root")
+        // Track from the stable root; the compact bar fades out beneath the finger.
+        .simultaneousGesture(DragGesture(minimumDistance: 9, coordinateSpace: .named("player-root"))
+            .updating($trackingMini) { value, active, _ in
+                if compactFrame.contains(value.startLocation) && player.current != nil &&
+                    (liftingMini || presentation.phase == .collapsed) { active = true }
+            }
+            .onChanged { value in
+                guard !reduceMotion, player.current != nil, miniPlayerFrame != nil else { return }
+                if !liftingMini {
+                    guard presentation.phase == .collapsed, compactFrame.contains(value.startLocation),
+                          -value.translation.height > abs(value.translation.width) else { return }
+                    liftingMini = true
+                }
+                presentation.drag(translation: value.translation.height, travel: compactFrame.minY - fullFrame.minY)
+            }
+            .onEnded { value in
+                guard liftingMini else { return }
+                liftingMini = false
+                presentation.endDrag(predictedTranslation: value.predictedEndTranslation.height,
+                                     travel: compactFrame.minY - fullFrame.minY, reduceMotion: reduceMotion,
+                                     velocity: value.velocity.height)
+            })
+        .onChange(of: trackingMini) { _, active in
+            if !active && liftingMini {
+                liftingMini = false
+                if presentation.phase == .dragging { closePlayer() }
+            }
+        }
         .onChange(of: geometry.size) { _, _ in
-            if presentation.phase == .dragging { presentation.settle(expanded: true, reduceMotion: reduceMotion) }
+            if presentation.phase == .dragging {
+                liftingMini = false
+                presentation.settle(expanded: presentation.progress >= 0.5, reduceMotion: reduceMotion)
+            }
         }
         }.sheet(isPresented: $settings) { SettingsView() }
             .sheet(item: $library.playlistAddition) { request in PlaylistAdditionView(request: request) }
@@ -150,10 +189,11 @@ struct RootView: View {
                 Button("好") { player.errorMessage = nil }
             } message: { Text(player.errorMessage ?? "") }
             .onChange(of: library.snapshot.tracks.map(\.id)) { _, _ in player.reconcileLibrary() }
-            .onChange(of: player.current?.id) { _, id in if id == nil { presentation.reset() } }
+            .onChange(of: player.current?.id) { _, id in if id == nil { liftingMini = false; presentation.reset() } }
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active, presentation.phase == .dragging {
-                    presentation.settle(expanded: true, reduceMotion: true)
+                    liftingMini = false
+                    presentation.settle(expanded: presentation.progress >= 0.5, reduceMotion: true)
                 }
             }
             .onChange(of: library.navigationTarget) { _, target in
@@ -173,52 +213,109 @@ struct RootView: View {
     }
 }
 
-private struct MusicTabBar: View {
-    @Binding var selection: MusicTab
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var selectedIndex: Int { MusicTab.allCases.firstIndex(of: selection) ?? 0 }
-
+private struct DockLabel: View {
+    let tab: MusicTab
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(MusicTab.allCases, id: \.self) { destination in
-                Button {
-                    guard selection != destination else { return }
-                    // Switch content immediately; only the dock owns the spring.
-                    selection = destination
-                } label: {
-                    VStack(spacing: 2) {
-                        Group {
-                            if destination == .library {
-                                LibraryTabIcon().frame(width: 22, height: 25)
-                            } else {
-                                Image(systemName: destination.symbol)
-                                    .font(.system(size: 23, weight: .semibold))
-                            }
-                        }.frame(height: 25).accessibilityHidden(true)
-                        Text(destination.rawValue).font(MusicTypography.tabLabel)
-                    }
-                    .frame(maxWidth: .infinity).frame(height: 48)
-                    .foregroundStyle(selection == destination ? MusicDesign.accent : Color.secondary)
-                    .animation(.easeOut(duration: reduceMotion ? 0.1 : 0.16), value: selection)
-                    .contentShape(Capsule())
+        VStack(spacing: 2) {
+            Group {
+                if tab == .library { LibraryTabIcon().frame(width: 22, height: 25) }
+                else { Image(systemName: tab.symbol).font(.system(size: 23, weight: .semibold)) }
+            }.frame(height: 25).accessibilityHidden(true)
+            Text(tab.rawValue).font(MusicTypography.tabLabel)
+        }
+        .frame(maxWidth: .infinity).frame(height: 48)
+    }
+}
+
+// One moving mask reveals the magnified labels. The hit targets never move.
+private struct TabLens: AnimatableModifier {
+    var index: CGFloat
+    var held: CGFloat
+    let reduced: Bool
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { .init(index, held) }
+        set { index = newValue.first; held = newValue.second }
+    }
+    func body(content: Content) -> some View {
+        GeometryReader { geo in
+            let count = CGFloat(MusicTab.allCases.count)
+            let unit = geo.size.width / count
+            let i = min(count - 1, max(0, index))
+            let center = (direction == .rightToLeft ? count - i - 0.5 : i + 0.5) * unit
+            let travel = reduced ? 0 : abs(sin(i * .pi))
+            let width = unit * (1 + 0.09 * travel + 0.04 * held)
+            let height = 48 - 2 * travel + 2 * held
+            let lens = Capsule().frame(width: width, height: height)
+                .position(x: center, y: 24)
+            ZStack {
+                content.mask {
+                    Rectangle().overlay { lens.blendMode(.destinationOut) }.compositingGroup()
                 }
-                .buttonStyle(TabPressStyle())
-                .accessibilityIdentifier("tab-\(destination)")
-                .accessibilityAddTraits(selection == destination ? .isSelected : [])
+                Group {
+                Color.primary.opacity(opaque ? 0.15 : 0.085).mask { lens }
+                if !opaque {
+                    Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(0.45), .clear, .white.opacity(0.18)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8)
+                        .frame(width: width, height: height).position(x: center, y: 24)
+                }
+                HStack(spacing: 0) {
+                    ForEach(MusicTab.allCases, id: \.self) { tab in DockLabel(tab: tab) }
+                }
+                .foregroundStyle(MusicDesign.accent)
+                .scaleEffect(reduced ? 1 : 1.035 + 0.045 * travel + 0.04 * held,
+                             anchor: UnitPoint(x: center / max(1, geo.size.width), y: 0.5))
+                .mask { lens }
+                }.allowsHitTesting(false).accessibilityHidden(true)
             }
         }
-        .background(alignment: .leading) {
-            GeometryReader { geometry in
-                let itemWidth = geometry.size.width / CGFloat(MusicTab.allCases.count)
-                // Keep one persistent capsule so interrupted springs retain their
-                // presentation position and velocity during rapid selection changes.
-                Capsule().fill(.primary.opacity(0.06))
-                    .frame(width: itemWidth, height: geometry.size.height)
-                    .offset(x: CGFloat(selectedIndex) * itemWidth)
-                    .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86), value: selection)
-            }.allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+private struct MusicTabBar: View {
+    @Binding var selection: MusicTab
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.layoutDirection) private var direction
+    @GestureState private var drag: CGFloat?
+    private var selected: CGFloat { CGFloat(MusicTab.allCases.firstIndex(of: selection) ?? 0) }
+
+    private func index(_ x: CGFloat, width: CGFloat) -> CGFloat {
+        let count = CGFloat(MusicTab.allCases.count)
+        let local = direction == .rightToLeft ? width - x : x
+        return min(count - 1, max(0, local * count / max(1, width) - 0.5))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            HStack(spacing: 0) {
+                ForEach(MusicTab.allCases, id: \.self) { tab in
+                    Button { selection = tab } label: {
+                        DockLabel(tab: tab).contentShape(Rectangle())
+                    }
+                    .buttonStyle(TabPressStyle())
+                    .accessibilityIdentifier("tab-\(tab)")
+                    .accessibilityAddTraits(selection == tab ? .isSelected : [])
+                }
+            }
+            .foregroundStyle(.secondary)
+            .modifier(TabLens(index: drag ?? selected, held: reduced || drag == nil ? 0 : 1, reduced: reduced))
+            .animation(reduced || drag != nil ? nil : .spring(response: 0.34, dampingFraction: 0.84), value: drag ?? selected)
+            .animation(reduced ? nil : PlayerMotion.control, value: drag == nil)
+            .contentShape(Rectangle())
+            .highPriorityGesture(DragGesture(minimumDistance: 6)
+                .updating($drag) { value, state, transaction in
+                    guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                    transaction.animation = nil
+                    state = index(value.location.x, width: geo.size.width)
+                }
+                .onEnded { value in
+                    guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                    let target = Int(index(value.location.x, width: geo.size.width).rounded())
+                    selection = MusicTab.allCases[target]
+                })
         }
+        .frame(height: 48)
         .padding(4)
         .modifier(DockGlassStyle())
     }
@@ -258,15 +355,16 @@ struct MiniPlayer: View {
                         .animation(reduceMotion ? nil : PlayerMotion.panel, value: player.current?.id)
                         .foregroundStyle(.primary).frame(maxWidth: .infinity, alignment: .leading)
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityIdentifier("mini-player")
+            }.buttonStyle(GlassPress()).accessibilityIdentifier("mini-player")
             Button(action: player.toggle) { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(MusicTypography.title).frame(width: 44, height: 44)
                     .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace)) }
                 .foregroundStyle(.primary).accessibilityLabel(player.isPlaying ? "暂停" : "播放").accessibilityIdentifier("mini-player-play-pause")
             Button { if player.next() { PlayerHaptics.shared.discreteSelection() } } label: {
                 Image(systemName: "forward.fill").font(.system(size: 22)).frame(width: 44, height: 44)
             }.foregroundStyle(.primary).accessibilityLabel("下一曲").accessibilityIdentifier("mini-player-next").disabled(!player.canGoNext)
-        }.buttonStyle(PressStyle()).padding(.leading, 10).padding(.trailing, 8).frame(height: 58)
-            .modifier(DockGlassStyle())
+        }.buttonStyle(GlassPress(compact: true)).padding(.leading, 10).padding(.trailing, 8).frame(height: 58)
+            .modifier(DockGlassStyle(interactive: true))
+            .accessibilityAction(named: Text("展开播放器")) { open() }
 
     }
 }

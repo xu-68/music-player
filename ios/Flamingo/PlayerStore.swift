@@ -3,7 +3,49 @@ import FlamingoCore
 import MediaPlayer
 import Observation
 
+actor LocalMixStore {
+    private let key = "dailyMix.v1"
+    private lazy var mix: DailyMix = {
+        guard let data = AppPreferences.defaults.data(forKey: key),
+              let saved = try? JSONDecoder().decode(DailyMix.self, from: data) else { return DailyMix() }
+        return saved
+    }()
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(mix) {
+            AppPreferences.defaults.set(data, forKey: key)
+        }
+    }
+
+    func record(_ event: DailyMix.Event, id: UUID, at date: Date) {
+        mix.record(event, id: id, at: date)
+        save()
+    }
+
+    func picks(_ tracks: [Track], followed: [String], now: Date) -> [UUID] {
+        let ids = mix.picks(from: tracks, followed: followed, at: now)
+        save()
+        return ids
+    }
+}
+
 @MainActor @Observable final class PlayerStore {
+    @ObservationIgnored let dailyMix = LocalMixStore()
+    @ObservationIgnored private var heard: Double = 0
+    @ObservationIgnored private var lastSample: Double?
+    @ObservationIgnored private var countedListen = false
+
+    private func feedback(_ event: DailyMix.Event) {
+        guard let id = queue.current?.trackID else { return }
+        let date = Date()
+        Task { [dailyMix] in await dailyMix.record(event, id: id, at: date) }
+    }
+
+    private func manualSkip() {
+        guard wantsPlayback, heard >= 1, heard < 20, !countedListen else { return }
+        feedback(.skipped)
+    }
+
     private(set) var queue = PlaybackQueue()
     private(set) var isPlaying = false
     private(set) var elapsed: Double = 0
@@ -130,6 +172,7 @@ import Observation
         updateNowPlaying()
     }
     func play(_ track: Track, in tracks: [Track]? = nil, shuffled: Bool = false, startingAt: Int? = nil) {
+        if track.id != queue.current?.trackID { manualSkip() }
         var source = tracks ?? library.tracks
         if !source.contains(where: { $0.id == track.id }) { source.append(track) }
         let index = startingAt.flatMap { source.indices.contains($0) && source[$0].id == track.id ? $0 : nil } ?? source.firstIndex(where: { $0.id == track.id }) ?? 0
@@ -167,11 +210,13 @@ import Observation
         }
         // An unavailable manual skip must not pause the current song.
         guard automatic || canGoNext else { return false }
+        if !automatic { manualSkip() }
         if queue.advance(automatic: automatic) { loadCurrent(autoplay: true); return true }
         pause(); return false
     }
     @discardableResult func previous() -> Bool {
         guard canGoPrevious else { return false }
+        manualSkip()
         if queue.previous() { loadCurrent(autoplay: true); return true }
         return false
     }
@@ -179,6 +224,7 @@ import Observation
         guard value.isFinite, player.currentItem != nil else { return }
         elapsed = min(max(0, value), max(duration, 0))
         let token = UUID()
+        lastSample = nil
         pendingSeek = token
         seekRevision &+= 1
         player.seek(to: CMTime(seconds: elapsed, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
@@ -212,7 +258,12 @@ import Observation
     func moveQueueEntryNext(_ id: UUID) { queue.moveNext(id); persistQueue() }
     func clearUpcoming() { queue.clearUpcoming(); persistQueue() }
     func clearNextInQueue() { queue.clearNextInQueue(); persistQueue() }
-    func selectQueueEntry(_ id: UUID) { queue.select(id); loadCurrent(autoplay: true) }
+    func selectQueueEntry(_ id: UUID) {
+        guard queue.entries.contains(where: { $0.id == id }) else { return }
+        if id != queue.current?.id { manualSkip() }
+        queue.select(id)
+        loadCurrent(autoplay: true)
+    }
     func refreshLyrics() {
         lyricsTask?.cancel()
         if !lines.isEmpty { lines = [] }
@@ -330,6 +381,9 @@ import Observation
         guard let track = current else { return }
         fadeTask?.cancel(); player.volume = 1
         let url = track.decodedFilename.map { LibraryPaths.decoded.appending(path: $0) } ?? LibraryPaths.audio.appending(path: track.filename)
+        heard = 0
+        countedListen = false
+        lastSample = nil
         let item = AVPlayerItem(url: url)
         statusObservation?.invalidate()
         player.replaceCurrentItem(with: item)
@@ -353,6 +407,17 @@ import Observation
     }
     private func tick() {
         let seconds = player.currentTime().seconds
+        if seconds.isFinite, pendingSeek == nil, wantsPlayback, player.timeControlStatus == .playing {
+            if let previous = lastSample {
+                let delta = seconds - previous
+                if delta > 0 && delta <= 2 { heard += delta }
+            }
+            lastSample = seconds
+            if !countedListen, heard >= (duration > 0 ? min(30, duration * 0.5) : 30) {
+                countedListen = true
+                feedback(.listened)
+            }
+        } else { lastSample = nil }
         if seconds.isFinite {
             if pendingSeek == nil, seconds != elapsed { elapsed = seconds }
         }
@@ -410,6 +475,9 @@ import Observation
         notifications.append(center.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] notification in
             Task { @MainActor [weak self] in
                 guard let self, let item = notification.object as? AVPlayerItem, item === self.player.currentItem else { return }
+                if self.duration > 0, self.heard >= self.duration * 0.8 {
+                    self.feedback(.finished)
+                }
                 if self.sleepFiring { self.sleepPlan = nil; self.sleepFiring = false; self.pause(immediate: true) }
                 else { self.next(automatic: true) }
             }

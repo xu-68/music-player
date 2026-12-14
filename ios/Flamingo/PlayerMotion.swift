@@ -69,7 +69,8 @@ enum PlayerPresentationPhase: Equatable { case collapsed, expanding, expanded, d
             return
         }
         let projected = dragOrigin - predictedTranslation / max(1, travel)
-        settle(expanded: projected > 0.78, reduceMotion: reduceMotion, velocity: -velocity / max(1, travel))
+        let threshold: CGFloat = dragOrigin < 0.5 ? 0.22 : 0.78
+        settle(expanded: projected > threshold, reduceMotion: reduceMotion, velocity: -velocity / max(1, travel))
     }
 
     func reset() {
@@ -95,6 +96,7 @@ struct PlayerContainerTransform: AnimatableModifier {
     func body(content: Content) -> some View {
         let p = min(1, max(0, progress))
         let remaining = reduceMotion ? 0 : 1 - p
+        let radius = compact.height * 0.5 * remaining
         let top = expanded.minY + (compact.minY - expanded.minY) * remaining
         let width = expanded.width + (compact.width - expanded.width) * remaining
         let height = expanded.height + (compact.height - expanded.height) * remaining
@@ -104,9 +106,19 @@ struct PlayerContainerTransform: AnimatableModifier {
             .opacity(reduceMotion ? Double(p) : Double(PlayerMotion.reveal(p)))
             .position(x: expanded.midX, y: top + expanded.height / 2)
             .mask {
-                RoundedRectangle(cornerRadius: compact.height / 2 * remaining, style: .continuous)
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .frame(width: width, height: height)
                     .position(x: centerX, y: top + height / 2)
+            }
+            .overlay {
+                if !reduceMotion && p > 0 && p < 1 {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(LinearGradient(colors: [.white.opacity(0.42), .clear, .white.opacity(0.16)],
+                                                     startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8)
+                        .frame(width: width, height: height)
+                        .position(x: centerX, y: top + height / 2)
+                        .opacity(Double(remaining)).allowsHitTesting(false)
+                }
             }
     }
 }

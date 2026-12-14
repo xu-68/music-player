@@ -1,21 +1,17 @@
 import FlamingoCore
 import SwiftUI
-
-private extension Range where Bound == Int {
-    func randomSample(limit: Int) -> [Int] {
-        var chosen: [Int] = []
-        for upper in (upperBound - Swift.min(count, limit))..<upperBound {
-            let index = Int.random(in: lowerBound...upper)
-            chosen.append(chosen.contains(index) ? upper : index)
-        }
-        return chosen.shuffled()
-    }
-}
+import UIKit
 
 struct HomeView: View {
     var settingsAction: () -> Void
     @Environment(LibraryStore.self) private var library
     @Environment(PlayerStore.self) private var player
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var clockRevision = 0
+    private struct Request: Equatable {
+        let ids: [UUID]
+        let revision: Int
+    }
     @State private var recommendationIDs: [UUID] = []
     private var suggestions: [Track] {
         recommendationIDs.compactMap(library.track)
@@ -52,8 +48,24 @@ struct HomeView: View {
                 .background(Color(uiColor: .systemBackground))
         }
         .toolbar(.hidden, for: .navigationBar)
-        .task(id: library.tracks.map(\.id)) {
-            if recommendationIDs.isEmpty || recommendationIDs.contains(where: { library.track($0) == nil }) { recommendationIDs = library.tracks.indices.randomSample(limit: 5).map { library.tracks[$0].id } }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            clockRevision &+= 1
+        }
+        .task(id: Request(ids: scenePhase == .active && library.loaded && !library.importing
+                          ? library.tracks.map(\.id) : [], revision: clockRevision)) {
+            guard scenePhase == .active, library.loaded, !library.importing else { return }
+            guard !library.tracks.isEmpty else { recommendationIDs = []; return }
+            while !Task.isCancelled {
+                let now = Date()
+                let ids = await player.dailyMix.picks(library.tracks, followed: library.snapshot.followedArtists, now: now)
+                guard !Task.isCancelled else { return }
+                if ids != recommendationIDs { recommendationIDs = ids }
+                let calendar = Calendar.current
+                guard let next = calendar.nextDate(after: now, matching: DateComponents(hour: 4, minute: 0, second: 0),
+                                                   matchingPolicy: .nextTime) else { return }
+                do { try await Task.sleep(for: .seconds(max(1, next.timeIntervalSinceNow))) }
+                catch { return }
+            }
         }
     }
 
@@ -61,7 +73,7 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(title).font(MusicTypography.title).padding(.horizontal, MusicDesign.pageInset)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: featured ? 12 : 16) {
+                LazyHStack(alignment: .top, spacing: featured ? 12 : 16) {
                     ForEach(tracks) { track in
                         Button { player.play(track, in: tracks) } label: {
                             VStack(alignment: featured ? .center : .leading, spacing: featured ? 0 : 6) {
@@ -166,12 +178,113 @@ struct CollectionPlayButtons: View {
     }
 }
 
+private struct SearchGlassIdentity: ViewModifier {
+    let id: String
+    let namespace: Namespace.ID
+    @ViewBuilder func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content.glassEffectID(id, in: namespace)
+        } else { content }
+        #else
+        content
+        #endif
+    }
+}
+
 struct SongSearchView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(PlayerStore.self) private var player
     @State private var query = ""
     @State private var results: [Track] = []
     @State private var completed: String?
+    @State private var scope: Scope?
+    @State private var showLayers = false
+    @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    private enum Scope: String, CaseIterable, Sendable {
+        case title = "歌曲", artist = "艺人", album = "专辑"
+        var icon: String {
+            switch self {
+            case .title: return "music.note"
+            case .artist: return "person.fill"
+            case .album: return "square.stack.fill"
+            }
+        }
+        func matches(_ track: Track, term: String) -> Bool {
+            switch self {
+            case .title: return track.title.localizedStandardContains(term)
+            case .artist: return track.artist.localizedStandardContains(term) || track.albumArtist.localizedStandardContains(term)
+            case .album: return track.album.localizedStandardContains(term)
+            }
+        }
+    }
+
+    @Namespace private var searchGlass
+    private var field: some View {
+        GlassCluster(spacing: 14) {
+            VStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    if let scope {
+                        Button { self.scope = nil; focused = true } label: {
+                            Label(scope.rawValue, systemImage: "xmark.circle.fill")
+                                .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                        }.accessibilityLabel("取消\(scope.rawValue)筛选")
+                    } else {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    }
+                    TextField("歌曲、艺人或专辑", text: $query)
+                        .focused($focused).submitLabel(.search)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        .accessibilityIdentifier("song-search-input")
+                        .onSubmit { focused = false }
+                        .onKeyPress(.escape) {
+                            if !query.isEmpty { query = "" }
+                            else if scope != nil { scope = nil }
+                            else { focused = false }
+                            return .handled
+                        }
+                    if !query.isEmpty {
+                        Button { query = ""; focused = true } label: {
+                            Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                        }.foregroundStyle(.secondary).accessibilityLabel("清除搜索")
+                            .transition(reduced ? .opacity : .scale(scale: 0.55).combined(with: .opacity))
+                    }
+                }
+                .padding(.leading, 16).padding(.trailing, query.isEmpty ? 16 : 3)
+                .frame(minHeight: 48).contentShape(Capsule())
+                .modifier(DockGlassStyle())
+                .modifier(SearchGlassIdentity(id: "field", namespace: searchGlass))
+                .scaleEffect(focused && !reduced ? 1 : (reduced ? 1 : 0.985))
+                if showLayers && focused && query.isEmpty && scope == nil {
+                    HStack(spacing: 8) {
+                        ForEach(Scope.allCases, id: \.self) { item in
+                            Button { scope = item; focused = true } label: {
+                                Label(item.rawValue, systemImage: item.icon)
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }.modifier(DockGlassStyle(interactive: true))
+                                .modifier(SearchGlassIdentity(id: item.rawValue, namespace: searchGlass))
+                        }
+                    }.transition(reduced ? .opacity : .scale(scale: 0.65, anchor: .topTrailing).combined(with: .opacity))
+                }
+            }
+        }
+        .buttonStyle(GlassPress(compact: true))
+        .animation(reduced ? nil : PlayerMotion.control, value: focused)
+        .animation(reduced ? nil : PlayerMotion.control, value: query.isEmpty)
+        .animation(reduced ? nil : PlayerMotion.control, value: scope)
+        .padding(.horizontal, MusicDesign.pageInset).padding(.vertical, 6)
+        .task(id: focused && query.isEmpty && scope == nil) {
+            showLayers = false
+            guard focused && query.isEmpty && scope == nil else { return }
+            if !reduced {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            withAnimation(reduced ? nil : PlayerMotion.control) { showLayers = true }
+        }
+    }
 
     var body: some View {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -190,7 +303,8 @@ struct SongSearchView: View {
         .listStyle(.plain)
         .scrollDismissesKeyboard(.immediately)
         .navigationTitle("Search")
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "歌曲、艺人或专辑")
+        .scaleEffect(reduced || completed == term || term.isEmpty ? 1 : 0.985, anchor: .top)
+        .animation(reduced ? nil : .easeOut(duration: 0.2), value: completed == term)
         .overlay {
             if term.isEmpty {
                 MusicEmptyState(title: "搜索资料库", message: "输入歌曲、艺人或专辑名称。", symbol: "magnifyingglass")
@@ -198,10 +312,17 @@ struct SongSearchView: View {
                 MusicEmptyState(title: "No Results", message: "试试其他歌曲、艺人或专辑名称。", symbol: "magnifyingglass")
             }
         }
-        .task(id: Request(term: term, tracks: tracks)) {
+        .safeAreaInset(edge: .top, spacing: 0) { field }
+        .onChange(of: scope) { _, _ in completed = nil }
+        .task(id: Request(term: term, scope: scope, tracks: tracks)) {
             guard !term.isEmpty else { completed = nil; results = []; return }
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-            let work = Task.detached(priority: .userInitiated) { Track.search(term, in: tracks) }
+            let filter = scope
+            let work = Task.detached(priority: .userInitiated) {
+                let matches = Track.search(term, in: tracks)
+                guard let filter else { return matches }
+                return matches.filter { filter.matches($0, term: term) }
+            }
             let matches = await withTaskCancellationHandler(operation: { await work.value }, onCancel: { work.cancel() })
             guard !Task.isCancelled else { return }
             results = matches
@@ -211,6 +332,7 @@ struct SongSearchView: View {
 
     private struct Request: Equatable {
         let term: String
+        let scope: Scope?
         let tracks: [Track]
     }
 }
