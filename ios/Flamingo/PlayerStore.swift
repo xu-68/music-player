@@ -121,7 +121,10 @@ actor LocalMixStore {
         if let restored {
             let position = AppPreferences.defaults.double(forKey: "playbackPosition")
             queue = restored
-            for id in Set(queue.entries.map(\.trackID)) where library.track(id) == nil { queue.removeTrack(id) }
+            // Deferred launches have already validated the queue in Restore.
+            if library.loaded {
+                for id in Set(queue.entries.map(\.trackID)) where library.track(id) == nil { queue.removeTrack(id) }
+            }
             loadCurrent(autoplay: false, restoring: true)
             seek(to: position)
         } else if let idString = AppPreferences.defaults.string(forKey: "lastTrack"), let id = UUID(uuidString: idString), library.track(id) != nil {
@@ -389,9 +392,6 @@ actor LocalMixStore {
                   !ProcessInfo.processInfo.isLowPowerModeEnabled,
                   ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
             let next = self.queue.index + 1
-            if let current = self.current?.artworkFilename {
-                _ = await ArtworkCache.shared.load(current, pixels: 1024)
-            }
             guard !Task.isCancelled, self.queue.entries.indices.contains(next),
                   let name = self.library.track(self.queue.entries[next].trackID)?.artworkFilename else { return }
             for size in [160, 1024] {

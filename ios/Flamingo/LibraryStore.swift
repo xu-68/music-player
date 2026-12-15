@@ -295,7 +295,15 @@ actor AudioImporter {
             }
             for (i, track) in snapshot.tracks.enumerated() { index[track.id] = i }
             if let data = AppPreferences.defaults.data(forKey: "playbackQueue") {
-                queue = try? JSONDecoder().decode(PlaybackQueue.self, from: data)
+                if var restored = try? JSONDecoder().decode(PlaybackQueue.self, from: data) {
+                    // Validate against the same snapshot on the restore worker.
+                    var missing = Set<UUID>()
+                    for entry in restored.entries where index[entry.trackID] == nil {
+                        missing.insert(entry.trackID)
+                    }
+                    for id in missing { restored.removeTrack(id) }
+                    queue = restored
+                }
             }
         }
     }
