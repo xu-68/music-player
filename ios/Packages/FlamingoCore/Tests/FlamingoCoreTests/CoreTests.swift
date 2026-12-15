@@ -63,6 +63,13 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(Set(tracks.filter { ids.contains($0.id) }.map(\.artist)).count, 10)
     }
 
+    func testMandarinSearch() {
+        let t = Track(title: "風箏", artist: "孙燕姿", filename: "a")
+        for query in ["风筝", "yanzi", "SYZ", "sun yan zi", "孫燕姿"] {
+            XCTAssertEqual(Track.search(query, in: [t]), [t], query)
+        }
+    }
+
     func testSongSearchRankingAndMultipleFields() {
         let a = Track(title: "Blue", artist: "林", album: "沿岸", filename: "a")
         let b = Track(title: "Blue Sky", filename: "b")

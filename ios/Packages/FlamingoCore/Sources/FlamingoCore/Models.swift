@@ -50,18 +50,47 @@ public struct Track: Codable, Identifiable, Hashable, Sendable {
     public var isLossless: Bool {
         ["flac", "wav", "aiff", "aif", "ape", "wv", "tta", "tak"].contains((filename as NSString).pathExtension.lowercased()) || codec?.lowercased() == "alac"
     }
+    private static let aliases: NSCache<NSString, NSArray> = {
+        let cache = NSCache<NSString, NSArray>()
+        cache.countLimit = 12000
+        return cache
+    }()
+
+    public static func searchMatch(_ field: String, term: String) -> Bool {
+        if field.localizedStandardContains(term) { return true }
+        guard term.count >= 2, field.unicodeScalars.contains(where: { (0x3400...0x9fff).contains($0.value) }) else { return false }
+        let key = field as NSString
+        let forms: [String]
+        if let cached = aliases.object(forKey: key) as? [String] {
+            forms = cached
+        } else {
+            let simplified = field.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? field
+            let latin = (simplified.applyingTransform(.mandarinToLatin, reverse: false) ?? simplified)
+                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            let words = latin.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            forms = [simplified, words.joined(), String(words.compactMap { $0.first })]
+            aliases.setObject(forms as NSArray, forKey: key)
+        }
+        let token = term.filter { !$0.isWhitespace }
+        return !token.isEmpty && forms.contains { $0.localizedStandardContains(token) }
+    }
+
     public static func search(_ query: String, in tracks: [Track]) -> [Track] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let tokens = term.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         guard !tokens.isEmpty else { return [] }
-        var exact: [Track] = [], titles: [Track] = [], other: [Track] = []
+        var exact: [Track] = [], titles: [Track] = [], other: [Track] = [], phonetic: [Track] = []
+        let keys = tokens.map { $0.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? $0 }
         for track in tracks {
             if Task.isCancelled { return [] }
             if track.title.localizedCaseInsensitiveCompare(term) == .orderedSame { exact.append(track) }
             else if track.title.localizedStandardContains(term) { titles.append(track) }
             else if tokens.allSatisfy({ track.matches($0) }) { other.append(track) }
+            else if keys.allSatisfy({ key in
+                [track.title, track.artist, track.album, track.albumArtist].contains { searchMatch($0, term: key) }
+            }) { phonetic.append(track) }
         }
-        return exact + titles + other
+        return exact + titles + other + phonetic
     }
 
     public func matches(_ query: String) -> Bool {

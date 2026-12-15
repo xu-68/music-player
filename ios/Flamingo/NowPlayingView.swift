@@ -103,6 +103,34 @@ struct NowPlayingView: View {
             .accessibilityValue(String(describing: presentation.phase))
             .highPriorityGesture(dismissGesture)
     }
+    @GestureState private var coverX: CGFloat = 0
+    private var coverGesture: some Gesture {
+        DragGesture(minimumDistance: 7, coordinateSpace: .named("player-root"))
+            .updating($coverX) { value, x, _ in
+                let d = value.translation
+                guard !reduceMotion, presentation.phase == .expanded,
+                      abs(d.width) > abs(d.height) * 1.25 else { return }
+                x = min(76, max(-76, d.width * 0.46))
+            }
+            .onChanged { value in
+                let d = value.translation
+                if presentation.phase == .dragging || (coverX == 0 && d.height > abs(d.width) * 1.25) {
+                    presentation.drag(translation: d.height, travel: transitionTravel)
+                }
+            }
+            .onEnded { value in
+                if presentation.phase == .dragging {
+                    presentation.endDrag(predictedTranslation: value.predictedEndTranslation.height,
+                        travel: transitionTravel, reduceMotion: reduceMotion, velocity: value.velocity.height)
+                    return
+                }
+                let d = value.translation
+                guard presentation.phase == .expanded, abs(d.width) > max(28, abs(d.height) * 1.25),
+                      max(abs(d.width), abs(value.predictedEndTranslation.width)) > 85 else { return }
+                let changed = d.width < 0 ? (player.canGoNext && player.next()) : (player.canGoPrevious && player.previous())
+                if changed { PlayerHaptics.shared.discreteSelection() }
+            }
+    }
     private var dismissGesture: some Gesture {
         DragGesture(minimumDistance: 5, coordinateSpace: .named("player-root"))
             .onChanged { value in
@@ -128,7 +156,9 @@ struct NowPlayingView: View {
                     .animation(nil, value: hideArtwork)
                     .onDisappear { artworkFrame(nil) }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle()).gesture(dismissGesture)
+                    .offset(x: coverX)
+                    .animation(reduceMotion || coverX != 0 ? nil : PlayerMotion.artwork, value: coverX)
+                    .contentShape(Rectangle()).gesture(coverGesture)
             }
         case .lyrics:
             LyricsView(isVisible: presentation.isPresented).transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.98)))
@@ -189,7 +219,12 @@ struct NowPlayingView: View {
                     .font(.system(size: 21, weight: .medium))
                     .foregroundStyle(panel == .lyrics ? Color.black.opacity(0.65) : Color.white.opacity(0.65))
                     .frame(width: 39, height: 39)
-                    .background(panel == .lyrics ? .white.opacity(0.65) : .clear, in: Circle())
+                    .background {
+                        if panel == .lyrics {
+                            Circle().fill(.white.opacity(0.72))
+                                .overlay(Circle().strokeBorder(.white.opacity(0.55), lineWidth: 0.8))
+                        }
+                    }
                     .frame(width: 44, height: 44)
             }.frame(maxWidth: .infinity)
                 .accessibilityLabel("歌词").accessibilityIdentifier("show-lyrics")
@@ -203,7 +238,12 @@ struct NowPlayingView: View {
                 Image(systemName: "list.bullet").font(.system(size: 23, weight: .regular))
                     .foregroundStyle(panel == .queue ? Color.black.opacity(0.65) : Color.white.opacity(0.65))
                     .frame(width: 39, height: 39)
-                    .background(panel == .queue ? .white.opacity(0.65) : .clear, in: Circle())
+                    .background {
+                        if panel == .queue {
+                            Circle().fill(.white.opacity(0.72))
+                                .overlay(Circle().strokeBorder(.white.opacity(0.55), lineWidth: 0.8))
+                        }
+                    }
                     .frame(width: 44, height: 44)
             }.frame(maxWidth: .infinity)
                 .accessibilityLabel("待播清单").accessibilityIdentifier("show-queue")
@@ -364,7 +404,7 @@ struct LyricsView: View {
                             }
                             .overlay(alignment: .bottomTrailing) {
                                 if !following {
-                                    Button { following = true; scroll(reader, to: activeIndex ?? 0, force: true) } label: { Label("跟随歌词", systemImage: "location.fill").font(.caption.bold()).padding(10).background(.regularMaterial, in: Capsule()) }.padding(.bottom, 5)
+                                    Button { following = true; scroll(reader, to: activeIndex ?? 0, force: true) } label: { Label("跟随歌词", systemImage: "location.fill").font(.caption.bold()).padding(.horizontal, 16).frame(minHeight: 44).modifier(DockGlassStyle(interactive: true)).environment(\.colorScheme, .dark) }.padding(.bottom, 5)
                                 }
                             }
                     }
@@ -373,10 +413,10 @@ struct LyricsView: View {
         }
     }
     private func restingBlur(for line: LyricLine, active: Bool, focus: Int?) -> CGFloat {
-        guard following, !touching, !dragging, !active else { return 0 }
+        guard isVisible, scenePhase == .active, !reduceMotion, following, !touching, !dragging, !active else { return 0 }
         // Blur both sides by visual line distance, independent of long musical gaps.
         let distance = abs(line.id - (focus ?? 0))
-        return min(4.5, 0.8 + CGFloat(distance) * 0.85)
+        return min(2.8, 0.6 + CGFloat(distance) * 0.65)
     }
 
     private func scroll(_ reader: ScrollViewProxy, to id: Int, force: Bool = false, seeking: Bool = false) {

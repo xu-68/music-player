@@ -9,7 +9,8 @@ struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var clockRevision = 0
     private struct Request: Equatable {
-        let ids: [UUID]
+        let membership: Int?
+        let hidden: [String]
         let revision: Int
     }
     @State private var recommendationIDs: [UUID] = []
@@ -51,8 +52,9 @@ struct HomeView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             clockRevision &+= 1
         }
-        .task(id: Request(ids: scenePhase == .active && library.loaded && !library.importing
-                          ? library.tracks.map(\.id) : [], revision: clockRevision)) {
+        .task(id: Request(membership: scenePhase == .active && library.loaded && !library.importing
+                          ? library.membershipRevision : nil, hidden: library.snapshot.hiddenDirectories,
+                          revision: clockRevision)) {
             guard scenePhase == .active, library.loaded, !library.importing else { return }
             guard !library.tracks.isEmpty else { recommendationIDs = []; return }
             while !Task.isCancelled {
@@ -199,7 +201,6 @@ struct SongSearchView: View {
     @State private var results: [Track] = []
     @State private var completed: String?
     @State private var scope: Scope?
-    @State private var showLayers = false
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
     private enum Scope: String, CaseIterable, Sendable {
@@ -213,9 +214,9 @@ struct SongSearchView: View {
         }
         func matches(_ track: Track, term: String) -> Bool {
             switch self {
-            case .title: return track.title.localizedStandardContains(term)
-            case .artist: return track.artist.localizedStandardContains(term) || track.albumArtist.localizedStandardContains(term)
-            case .album: return track.album.localizedStandardContains(term)
+            case .title: return Track.searchMatch(track.title, term: term)
+            case .artist: return Track.searchMatch(track.artist, term: term) || Track.searchMatch(track.albumArtist, term: term)
+            case .album: return Track.searchMatch(track.album, term: term)
             }
         }
     }
@@ -256,7 +257,7 @@ struct SongSearchView: View {
                 .modifier(DockGlassStyle())
                 .modifier(SearchGlassIdentity(id: "field", namespace: searchGlass))
                 .scaleEffect(focused && !reduced ? 1 : (reduced ? 1 : 0.985))
-                if showLayers && focused && query.isEmpty && scope == nil {
+                if focused && query.isEmpty && scope == nil {
                     HStack(spacing: 8) {
                         ForEach(Scope.allCases, id: \.self) { item in
                             Button { scope = item; focused = true } label: {
@@ -266,7 +267,7 @@ struct SongSearchView: View {
                             }.modifier(DockGlassStyle(interactive: true))
                                 .modifier(SearchGlassIdentity(id: item.rawValue, namespace: searchGlass))
                         }
-                    }.transition(reduced ? .opacity : .scale(scale: 0.65, anchor: .topTrailing).combined(with: .opacity))
+                    }.transition(reduced ? .opacity : .scale(scale: 0.94, anchor: .top).combined(with: .opacity))
                 }
             }
         }
@@ -275,15 +276,6 @@ struct SongSearchView: View {
         .animation(reduced ? nil : PlayerMotion.control, value: query.isEmpty)
         .animation(reduced ? nil : PlayerMotion.control, value: scope)
         .padding(.horizontal, MusicDesign.pageInset).padding(.vertical, 6)
-        .task(id: focused && query.isEmpty && scope == nil) {
-            showLayers = false
-            guard focused && query.isEmpty && scope == nil else { return }
-            if !reduced {
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            }
-            guard !Task.isCancelled else { return }
-            withAnimation(reduced ? nil : PlayerMotion.control) { showLayers = true }
-        }
     }
 
     var body: some View {
@@ -444,7 +436,8 @@ struct PlaylistsView: View {
             .safeAreaInset(edge: .bottom) {
                 if let value = deleted {
                     HStack { Text("已删除“\(value.name)”").lineLimit(1); Spacer(); Button("撤销") { library.restorePlaylist(value); deleted = nil }; Button("Done") { deleted = nil } }
-                        .font(MusicTypography.subheadline).padding().background(.regularMaterial)
+                        .font(MusicTypography.subheadline).padding(.horizontal, 22).frame(minHeight: 50)
+                        .modifier(DockGlassStyle()).padding(.horizontal, 12)
                 }
             }
             .sheet(isPresented: $creating) { PlaylistEditor() }

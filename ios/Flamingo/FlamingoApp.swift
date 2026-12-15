@@ -31,6 +31,10 @@ enum AppPreferences {
                     do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
                     await library.scanMusic(quiet: true)
                 }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    player.stopArtworkPrefetch()
+                    ArtworkCache.shared.purge()
+                }
                 .onChange(of: scenePhase) { _, phase in
                     if phase != .active { PlayerHaptics.shared.releaseResources() }
                     player.synchronizeSystemPlayback()

@@ -149,22 +149,26 @@ struct DockGlassStyle: ViewModifier {
                     Capsule().fill(Color(uiColor: .secondarySystemBackground))
                 } else {
                     Capsule().fill(.ultraThinMaterial)
+                        .shadow(color: .black.opacity(scheme == .dark ? 0.18 : 0.09), radius: 8, y: 3)
                     Capsule().fill(LinearGradient(
                         colors: [.white.opacity(scheme == .dark ? 0.07 : 0.25), .clear, .black.opacity(0.04)],
                         startPoint: .topLeading, endPoint: .bottomTrailing))
                 }
             }
-            .clipShape(Capsule())
             .overlay {
-                Capsule().strokeBorder(LinearGradient(
-                    stops: [.init(color: .white.opacity(0.3), location: 0),
-                            .init(color: .white.opacity(0.05), location: 0.4),
-                            .init(color: .white.opacity(0.03), location: 0.65),
-                            .init(color: .white.opacity(0.14), location: 1)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.5)
-                    .allowsHitTesting(false)
+                if reduceTransparency || contrast == .increased {
+                    Capsule().strokeBorder(Color.primary.opacity(0.36), lineWidth: 1)
+                        .allowsHitTesting(false)
+                } else {
+                    Capsule().strokeBorder(LinearGradient(
+                        stops: [.init(color: .white.opacity(0.42), location: 0),
+                                .init(color: .white.opacity(0.05), location: 0.4),
+                                .init(color: .white.opacity(0.03), location: 0.65),
+                                .init(color: .white.opacity(0.14), location: 1)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.5)
+                        .allowsHitTesting(false)
+                }
             }
-            .shadow(color: .black.opacity(scheme == .dark ? 0.22 : 0.1), radius: 14, y: 5)
     }
 }
 
@@ -193,8 +197,8 @@ struct GlassPress: ButtonStyle {
                 Capsule().fill(.primary.opacity(configuration.isPressed ? 0.1 : 0))
                     .overlay(Capsule().strokeBorder(.white.opacity(configuration.isPressed ? 0.32 : 0), lineWidth: 0.7))
             }
-            .scaleEffect(configuration.isPressed && !reduced ? (compact ? 0.91 : 0.985) : 1)
-            .animation(reduced ? nil : .spring(response: 0.25, dampingFraction: 0.78), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduced ? (compact ? 0.955 : 0.985) : 1)
+            .animation(reduced ? nil : configuration.isPressed ? .easeOut(duration: 0.08) : .spring(response: 0.28, dampingFraction: 0.84), value: configuration.isPressed)
     }
 }
 
@@ -247,39 +251,37 @@ struct FlowingArtworkBackground: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var colors: [Color] = [.init(red: 0.3, green: 0.35, blue: 0.38), .init(red: 0.15, green: 0.2, blue: 0.23), .init(red: 0.4, green: 0.33, blue: 0.3)]
+    @State private var limited = Self.conservePower
+    private static var conservePower: Bool {
+        let info = ProcessInfo.processInfo
+        return info.isLowPowerModeEnabled || info.thermalState == .serious || info.thermalState == .critical
+    }
     @State private var elapsed: TimeInterval = 0
-    @State private var lastTick: Date?
+    @State private var start: Date?
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !active || reduceMotion || scenePhase != .active)) { context in
-            let phase = reduceMotion ? 0 : elapsed / 12
+        let running = active && !reduceMotion && !limited && scenePhase == .active
+        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !running)) { context in
+            let time = elapsed + (start.map { max(0, context.date.timeIntervalSince($0)) } ?? 0)
+            let phase = reduceMotion ? 0 : time / 12
             GeometryReader { proxy in
-                // Extend the entire render surface beyond the viewport before blurring.
-                // Transparent blur edges stay outside the screen instead of forming seams.
+                let radius = max(1, max(proxy.size.width, proxy.size.height))
                 ZStack {
                     colors[1]
-                    Ellipse().fill(colors[0])
-                        .frame(width: proxy.size.width * 1.45, height: proxy.size.height * 0.8)
-                        .offset(x: -proxy.size.width * 0.3 + sin(phase * 0.7) * 90,
-                                y: -proxy.size.height * 0.3 + cos(phase) * 80)
-                    Ellipse().fill(colors[2])
-                        .frame(width: proxy.size.width * 1.5, height: proxy.size.height * 0.75)
-                        .offset(x: proxy.size.width * 0.35 + cos(phase * 0.8) * 100,
-                                y: proxy.size.height * 0.3 + sin(phase) * 90)
-                    Circle().fill(colors[0].opacity(0.65))
-                        .frame(width: proxy.size.width * 0.9)
-                        .offset(x: sin(phase * 0.6) * 80, y: proxy.size.height * 0.1)
-                }.frame(width: proxy.size.width + 480, height: proxy.size.height + 480)
-                    .compositingGroup().blur(radius: 120)
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                    .overlay { Color.black.opacity(0.2) }.clipped()
-            }
-            .onChange(of: context.date) { previous, now in
-                if active && !reduceMotion && scenePhase == .active {
-                    // Clamp the interval so resuming never jumps to a new mesh position.
-                    elapsed += min(0.1, max(0, now.timeIntervalSince(lastTick ?? previous)))
+                    RadialGradient(colors: [colors[0], colors[0].opacity(0)],
+                        center: UnitPoint(x: 0.22 + sin(phase * 0.7) * 0.18, y: 0.2 + cos(phase) * 0.12),
+                        startRadius: 0, endRadius: radius * 0.89)
+                    RadialGradient(colors: [colors[2], colors[2].opacity(0)],
+                        center: UnitPoint(x: 0.8 + cos(phase * 0.8) * 0.16, y: 0.8 + sin(phase) * 0.12),
+                        startRadius: 0, endRadius: radius * 0.84)
+                    Color.black.opacity(0.2)
                 }
-                lastTick = now
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in limited = Self.conservePower }
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in limited = Self.conservePower }
+        .onChange(of: running, initial: true) { _, enabled in
+            if let start { elapsed += max(0, Date().timeIntervalSince(start)) }
+            start = enabled ? Date() : nil
         }.task(id: track?.artworkFilename) {
             let image = await ArtworkCache.shared.load(track?.artworkFilename, pixels: 160)
             guard !Task.isCancelled else { return }

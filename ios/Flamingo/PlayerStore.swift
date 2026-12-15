@@ -1,4 +1,5 @@
 import AVFoundation
+import UIKit
 import FlamingoCore
 import MediaPlayer
 import Observation
@@ -205,7 +206,7 @@ actor LocalMixStore {
         persistQueue(); updateNowPlaying()
     }
     @discardableResult func next(automatic: Bool = false) -> Bool {
-        if automatic, sleepPlan?.mode == .endOfTrack || automatic && sleepPlan?.mode == .endOfQueue && queue.upcoming.isEmpty {
+        if automatic, sleepPlan?.mode == .endOfTrack || automatic && sleepPlan?.mode == .endOfQueue && queue.index + 1 >= queue.entries.count {
             fireSleepTimer(); return false
         }
         // An unavailable manual skip must not pause the current song.
@@ -377,6 +378,29 @@ actor LocalMixStore {
         updateRemoteCommandAvailability()
     }
 
+    @ObservationIgnored private var prefetch: Task<Void, Never>?
+    func stopArtworkPrefetch() { prefetch?.cancel(); prefetch = nil }
+
+    private func warmArtwork() {
+        stopArtworkPrefetch()
+        prefetch = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(380)) } catch { return }
+            guard let self, UIApplication.shared.applicationState == .active,
+                  !ProcessInfo.processInfo.isLowPowerModeEnabled,
+                  ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
+            let next = self.queue.index + 1
+            if let current = self.current?.artworkFilename {
+                _ = await ArtworkCache.shared.load(current, pixels: 1024)
+            }
+            guard !Task.isCancelled, self.queue.entries.indices.contains(next),
+                  let name = self.library.track(self.queue.entries[next].trackID)?.artworkFilename else { return }
+            for size in [160, 1024] {
+                guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
+                _ = await ArtworkCache.shared.load(name, pixels: size)
+            }
+        }
+    }
+
     private func loadCurrent(autoplay: Bool, restoring: Bool = false) {
         guard let track = current else { return }
         fadeTask?.cancel(); player.volume = 1
@@ -404,6 +428,7 @@ actor LocalMixStore {
         }
         updateNowPlaying()
         if autoplay { resume() }
+        warmArtwork()
     }
     private func tick() {
         let seconds = player.currentTime().seconds

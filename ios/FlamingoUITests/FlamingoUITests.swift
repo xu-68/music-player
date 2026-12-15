@@ -11,6 +11,17 @@ final class FlamingoUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["mini-player"].waitForExistence(timeout: 20))
     }
+    func testDockSlideAndTap() {
+        let home = app.buttons["tab-home"].firstMatch
+        let search = app.buttons["tab-search"]
+        home.press(forDuration: 0.12, thenDragTo: search)
+        XCTAssertTrue(app.textFields["song-search-input"].waitForExistence(timeout: 3))
+        app.buttons["tab-library"].tap()
+        XCTAssertTrue(app.buttons["library-songs"].waitForExistence(timeout: 3))
+        home.tap()
+        XCTAssertTrue(app.staticTexts["Home"].firstMatch.waitForExistence(timeout: 3))
+    }
+
     func testRedesignedPlayerWhileAudioIsAdvancing() {
         app.buttons["mini-player"].tap()
         waitForExpandedPlayer()

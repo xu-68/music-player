@@ -62,6 +62,7 @@ final class AdaptiveScrubberControl: UIControl {
     private func configureLens() {
         lens.bounds.size = CGSize(width: 34, height: 22)
         lens.layer.cornerRadius = 11
+        lens.layer.cornerCurve = .continuous
         lens.clipsToBounds = true
         lens.layer.borderWidth = 0.9
         lens.layer.borderColor = UIColor.white.withAlphaComponent(0.7).cgColor
@@ -158,6 +159,7 @@ final class AdaptiveScrubberControl: UIControl {
             // Replace a single, short compositor animation instead of queuing
             // a new layout or display link for every touch sample.
             let pulse = CABasicAnimation(keyPath: "transform")
+            pulse.isAdditive = true
             pulse.fromValue = NSValue(caTransform3D: CATransform3DMakeScale(1 + stretch, 1 - stretch * 0.42, 1))
             pulse.toValue = NSValue(caTransform3D: CATransform3DIdentity)
             pulse.duration = 0.17
@@ -331,6 +333,14 @@ final class AdaptiveVolumeContainer: UIView {
                     shape.fill()
                     UIColor.white.withAlphaComponent(0.88).setStroke()
                     shape.stroke()
+                    if !UIAccessibility.isReduceTransparencyEnabled {
+                        let glint = UIBezierPath()
+                        glint.move(to: CGPoint(x: rect.minX + 5, y: rect.minY + 1))
+                        glint.addLine(to: CGPoint(x: rect.maxX - 5, y: rect.minY + 1))
+                        glint.lineCapStyle = .round
+                        glint.lineWidth = 0.75
+                        glint.stroke()
+                    }
                 }
                 volume.setVolumeThumbImage(thumb, for: state)
                 volume.setMinimumVolumeSliderImage(Self.trackImage(.white.withAlphaComponent(0.8)), for: state)

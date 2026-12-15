@@ -265,6 +265,7 @@ actor AudioImporter {
 
 @MainActor @Observable final class LibraryStore {
     private(set) var snapshot = LibrarySnapshot()
+    private(set) var membershipRevision = 0
     private(set) var importing = false
     private(set) var importProgress = ""
     var errorMessage: String?
@@ -317,6 +318,7 @@ actor AudioImporter {
             let value = try result.get()
             positions = value.index
             snapshot = value.snapshot
+            membershipRevision &+= 1
             ready = true
             player?.bootstrap(restored: value.queue)
             loaded = true
@@ -403,6 +405,7 @@ actor AudioImporter {
                     positions[track.id] = snapshot.tracks.count
                     filenames[track.filename] = track.id
                     snapshot.tracks.append(track)
+                    membershipRevision &+= 1
                     report.imported += 1
                 }
                 let stem = url.deletingPathExtension().lastPathComponent
@@ -538,6 +541,7 @@ actor AudioImporter {
             return false
         }
         snapshot.tracks.removeAll { $0.id == id }
+        membershipRevision &+= 1
         positions.removeAll(keepingCapacity: true)
         for (i, item) in snapshot.tracks.enumerated() { positions[item.id] = i }
         for i in snapshot.playlists.indices { snapshot.playlists[i].trackIDs.removeAll { $0 == id } }
@@ -557,6 +561,7 @@ actor AudioImporter {
     static let shared = ArtworkCache()
     private let cache = NSCache<NSString, UIImage>()
     private init() { cache.totalCostLimit = 32 * 1024 * 1024 }
+    func purge() { cache.removeAllObjects() }
     private var requests: [String: Task<UIImage?, Never>] = [:]
 
     func cached(_ name: String?, pixels: Int) -> UIImage? {

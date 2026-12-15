@@ -176,7 +176,7 @@ struct RootView: View {
             .overlay(alignment: .top) {
                 if library.importing {
                     HStack { ProgressView(); Text(library.importProgress).font(.footnote).lineLimit(1) }
-                        .padding(12).background(.regularMaterial, in: Capsule()).padding().accessibilityLabel("正在扫描 \(library.importProgress)")
+                        .padding(12).modifier(DockGlassStyle()).padding().accessibilityLabel("正在扫描 \(library.importProgress)")
                 }
             }
             .alert("资料库", isPresented: Binding(get: { library.errorMessage != nil }, set: { if !$0 { library.errorMessage = nil } })) {
@@ -188,7 +188,7 @@ struct RootView: View {
             .alert("播放失败", isPresented: Binding(get: { player.errorMessage != nil }, set: { if !$0 { player.errorMessage = nil } })) {
                 Button("好") { player.errorMessage = nil }
             } message: { Text(player.errorMessage ?? "") }
-            .onChange(of: library.snapshot.tracks.map(\.id)) { _, _ in player.reconcileLibrary() }
+            .onChange(of: library.membershipRevision) { _, _ in player.reconcileLibrary() }
             .onChange(of: player.current?.id) { _, id in if id == nil { liftingMini = false; presentation.reset() } }
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active, presentation.phase == .dragging {
@@ -227,108 +227,90 @@ private struct DockLabel: View {
     }
 }
 
-// One moving mask reveals the magnified labels. The hit targets never move.
-private struct TabLens: AnimatableModifier {
-    var index: CGFloat
-    var held: CGFloat
-    let reduced: Bool
-    @Environment(\.layoutDirection) private var direction
-    @Environment(\.accessibilityReduceTransparency) private var opaque
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { .init(index, held) }
-        set { index = newValue.first; held = newValue.second }
-    }
-    func body(content: Content) -> some View {
-        GeometryReader { geo in
-            let count = CGFloat(MusicTab.allCases.count)
-            let unit = geo.size.width / count
-            let i = min(count - 1, max(0, index))
-            let center = (direction == .rightToLeft ? count - i - 0.5 : i + 0.5) * unit
-            let travel = reduced ? 0 : abs(sin(i * .pi))
-            let width = unit * (1 + 0.09 * travel + 0.04 * held)
-            let height = 48 - 2 * travel + 2 * held
-            let lens = Capsule().frame(width: width, height: height)
-                .position(x: center, y: 24)
-            ZStack {
-                content.mask {
-                    Rectangle().overlay { lens.blendMode(.destinationOut) }.compositingGroup()
-                }
-                Group {
-                Color.primary.opacity(opaque ? 0.15 : 0.085).mask { lens }
-                if !opaque {
-                    Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(0.45), .clear, .white.opacity(0.18)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8)
-                        .frame(width: width, height: height).position(x: center, y: 24)
-                }
-                HStack(spacing: 0) {
-                    ForEach(MusicTab.allCases, id: \.self) { tab in DockLabel(tab: tab) }
-                }
-                .foregroundStyle(MusicDesign.accent)
-                .scaleEffect(reduced ? 1 : 1.035 + 0.045 * travel + 0.04 * held,
-                             anchor: UnitPoint(x: center / max(1, geo.size.width), y: 0.5))
-                .mask { lens }
-                }.allowsHitTesting(false).accessibilityHidden(true)
-            }
-        }
-    }
-}
-
+// Keep the material stationary. Only the highlight and label transforms move.
 private struct MusicTabBar: View {
     @Binding var selection: MusicTab
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.layoutDirection) private var direction
-    @GestureState private var drag: CGFloat?
-    private var selected: CGFloat { CGFloat(MusicTab.allCases.firstIndex(of: selection) ?? 0) }
+    @GestureState private var touch: Touch?
 
-    private func index(_ x: CGFloat, width: CGFloat) -> CGFloat {
+    private struct Touch: Equatable {
+        let index: CGFloat
+        let sliding: Bool
+    }
+
+    private func position(_ value: DragGesture.Value, unit: CGFloat) -> Touch? {
+        let x = value.location.x
+        let y = value.location.y
         let count = CGFloat(MusicTab.allCases.count)
-        let local = direction == .rightToLeft ? width - x : x
-        return min(count - 1, max(0, local * count / max(1, width) - 0.5))
+        guard unit > 0, x >= -12, x <= unit * count + 12, y >= -12, y <= 60 else { return nil }
+        let sliding = abs(value.translation.width) > 4
+        let physical = min(count - 1, max(0, x / unit - 0.5))
+        let logical = direction == .rightToLeft ? count - 1 - physical : physical
+        return Touch(index: sliding && !reduced ? logical : logical.rounded(), sliding: sliding)
     }
 
     var body: some View {
         GeometryReader { geo in
-            HStack(spacing: 0) {
-                ForEach(MusicTab.allCases, id: \.self) { tab in
-                    Button { selection = tab } label: {
-                        DockLabel(tab: tab).contentShape(Rectangle())
+            let tabs = MusicTab.allCases
+            let unit = geo.size.width / CGFloat(tabs.count)
+            let index = touch?.index ?? CGFloat(tabs.firstIndex(of: selection) ?? 0)
+            let active = tabs[Int(index.rounded())]
+            let held = touch != nil && !reduced
+            let sign: CGFloat = direction == .rightToLeft ? -1 : 1
+            let motion: Animation? = reduced ? nil : .spring(response: 0.27, dampingFraction: 0.88)
+            ZStack {
+                Capsule()
+                    .fill(Color.primary.opacity(opaque || contrast == .increased ? 0.17 : 0.095))
+                    .overlay {
+                        if !opaque {
+                            Capsule().strokeBorder(LinearGradient(
+                                colors: [.white.opacity(held ? 0.6 : 0.36), .clear, .white.opacity(0.18)],
+                                startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8)
+                        }
                     }
-                    .buttonStyle(TabPressStyle())
-                    .accessibilityIdentifier("tab-\(tab)")
-                    .accessibilityAddTraits(selection == tab ? .isSelected : [])
+                    .frame(width: unit, height: 48)
+                    .scaleEffect(x: held ? 1.055 : 1, y: held ? 1.04 : 1)
+                    .animation(motion, value: held)
+                    .offset(x: sign * (index - CGFloat(tabs.count - 1) / 2) * unit)
+                    .animation(touch?.sliding == true ? nil : motion, value: index)
+                    .allowsHitTesting(false)
+                HStack(spacing: 0) {
+                    ForEach(tabs, id: \.self) { tab in
+                        Button { selection = tab } label: {
+                            DockLabel(tab: tab)
+                                .foregroundStyle(active == tab ? MusicDesign.accent : Color.secondary)
+                                .scaleEffect(!reduced && active == tab ? (held ? 1.075 : 1.035) : 1)
+                                .animation(motion, value: active)
+                                .animation(motion, value: held)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("tab-\(tab)")
+                        .accessibilityAddTraits(selection == tab ? .isSelected : [])
+                    }
                 }
             }
-            .foregroundStyle(.secondary)
-            .modifier(TabLens(index: drag ?? selected, held: reduced || drag == nil ? 0 : 1, reduced: reduced))
-            .animation(reduced || drag != nil ? nil : .spring(response: 0.34, dampingFraction: 0.84), value: drag ?? selected)
-            .animation(reduced ? nil : PlayerMotion.control, value: drag == nil)
             .contentShape(Rectangle())
-            .highPriorityGesture(DragGesture(minimumDistance: 6)
-                .updating($drag) { value, state, transaction in
-                    guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                    transaction.animation = nil
-                    state = index(value.location.x, width: geo.size.width)
+            .onChange(of: active) { _, _ in
+                if touch?.sliding == true { PlayerHaptics.shared.discreteSelection() }
+            }
+            // One recognizer handles tap and slide. Buttons retain accessibility actions.
+            .highPriorityGesture(DragGesture(minimumDistance: 0)
+                .updating($touch) { value, state, _ in
+                    state = position(value, unit: unit)
                 }
                 .onEnded { value in
-                    guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                    let target = Int(index(value.location.x, width: geo.size.width).rounded())
-                    selection = MusicTab.allCases[target]
+                    guard let end = position(value, unit: unit) else { return }
+                    let target = tabs[Int(end.index.rounded())]
+                    if target != selection { selection = target }
                 })
         }
         .frame(height: 48)
         .padding(4)
         .modifier(DockGlassStyle())
-    }
-}
-
-private struct TabPressStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
-            .opacity(configuration.isPressed ? 0.78 : 1)
-            .animation(reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.24, dampingFraction: 0.88), value: configuration.isPressed)
     }
 }
 
@@ -342,7 +324,7 @@ struct MiniPlayer: View {
         HStack(spacing: 4) {
             Button(action: open) {
                 HStack(spacing: 10) {
-                    ArtworkView(track: player.current, radius: 7)
+                    ArtworkView(track: player.current, pixels: 160, radius: 7)
                         .frame(width: 38, height: 38)
                         .opacity(hideArtwork ? 0 : 1)
                         .animation(nil, value: hideArtwork)
