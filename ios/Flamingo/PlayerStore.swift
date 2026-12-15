@@ -58,6 +58,12 @@ actor LocalMixStore {
     var sleepDeadline: Date? { sleepPlan?.deadline }
     @ObservationIgnored let library: LibraryStore
     @ObservationIgnored private var player = AVPlayer()
+    @ObservationIgnored private(set) lazy var systemSession = MPNowPlayingSession(players: [player])
+
+    private func activateSystemSession() {
+        guard wantsPlayback, current != nil, !systemSession.isActive else { return }
+        systemSession.becomeActiveIfPossible(completion: nil)
+    }
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
     @ObservationIgnored private var controlObservation: NSKeyValueObservation?
@@ -148,6 +154,7 @@ actor LocalMixStore {
             Task { @MainActor [weak self, weak engine] in
                 guard let self, self.player === engine else { return }
                 self.isPlaying = self.wantsPlayback && self.player.timeControlStatus == .playing
+                if self.isPlaying { self.activateSystemSession() }
                 self.updateNowPlaying()
             }
         }
@@ -164,8 +171,13 @@ actor LocalMixStore {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         controlObservation?.invalidate(); rateObservation?.invalidate(); statusObservation?.invalidate()
+        for (command, target) in remoteTargets { command.removeTarget(target) }
+        remoteTargets.removeAll()
+        systemSession.nowPlayingInfoCenter.nowPlayingInfo = nil
         player = AVPlayer()
+        systemSession = MPNowPlayingSession(players: [player])
         configureAudioSession()
+        configureRemoteCommands()
         observeEngine()
         if current != nil { loadCurrent(autoplay: false); seek(to: position) }
         // A media-services reset must never restart audio without user input.
@@ -173,6 +185,7 @@ actor LocalMixStore {
     func synchronizeSystemPlayback() {
         guard initialized else { return }
         tick()
+        if isPlaying { activateSystemSession() }
         updateNowPlaying()
     }
     func play(_ track: Track, in tracks: [Track]? = nil, shuffled: Bool = false, startingAt: Int? = nil) {
@@ -195,6 +208,7 @@ actor LocalMixStore {
             fadeTask?.cancel()
             player.volume = AppPreferences.defaults.bool(forKey: "fadePlayback") ? 0 : 1
             player.play()
+            activateSystemSession()
             fade(to: 1, seconds: AppPreferences.defaults.bool(forKey: "fadePlayback") ? 0.2 : 0) {}
         } catch { errorMessage = "无法开始播放：\(error.localizedDescription)" }
     }
@@ -292,7 +306,7 @@ actor LocalMixStore {
             else {
                 player.replaceCurrentItem(with: nil); lines = []; elapsed = 0; duration = 0; pendingSeek = nil
                 AppPreferences.defaults.removeObject(forKey: "lastTrack")
-                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+                systemSession.nowPlayingInfoCenter.nowPlayingInfo = nil
             }
         } else { queue.removeTrack(id) }
         persistQueue()
@@ -304,7 +318,7 @@ actor LocalMixStore {
         for id in missing { queue.removeTrack(id) }
         if lostCurrent {
             if queue.current != nil { loadCurrent(autoplay: false) }
-            else { lines = []; elapsed = 0; duration = 0; pendingSeek = nil; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
+            else { lines = []; elapsed = 0; duration = 0; pendingSeek = nil; systemSession.nowPlayingInfoCenter.nowPlayingInfo = nil }
         }
         if !missing.isEmpty { persistQueue() }
     }
@@ -452,7 +466,7 @@ actor LocalMixStore {
         if ProcessInfo.processInfo.systemUptime - lastSystemSync >= 5 { updateNowPlaying() }
     }
     private func updateNowPlaying() {
-        let center = MPNowPlayingInfoCenter.default()
+        let center = systemSession.nowPlayingInfoCenter
         guard let track = current else {
             cachedNowPlayingTrack = nil; cachedNowPlayingInfo = [:]
             cachedMediaArtwork = nil; cachedArtworkName = nil
@@ -462,7 +476,8 @@ actor LocalMixStore {
         }
         if cachedNowPlayingTrack != track {
             cachedNowPlayingTrack = track
-            cachedNowPlayingInfo = [MPMediaItemPropertyTitle: track.title,
+            cachedNowPlayingInfo = [MPNowPlayingInfoPropertyExternalContentIdentifier: track.id.uuidString,
+                                    MPMediaItemPropertyTitle: track.title,
                                     MPMediaItemPropertyArtist: track.artist,
                                     MPMediaItemPropertyAlbumTitle: track.album,
                                     MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
@@ -537,7 +552,8 @@ actor LocalMixStore {
     }
     private func configureRemoteCommands() {
         guard remoteTargets.isEmpty else { return }
-        let commands = MPRemoteCommandCenter.shared()
+        systemSession.automaticallyPublishesNowPlayingInfo = false
+        let commands = systemSession.remoteCommandCenter
         func bind(_ command: MPRemoteCommand, _ action: @escaping @MainActor () -> MPRemoteCommandHandlerStatus) {
             let target = command.addTarget { _ in
                 // Return the result after dispatching the action, rather than
@@ -580,7 +596,7 @@ actor LocalMixStore {
         updateRemoteCommandAvailability()
     }
     private func updateRemoteCommandAvailability() {
-        let commands = MPRemoteCommandCenter.shared()
+        let commands = systemSession.remoteCommandCenter
         let loaded = current != nil
         commands.playCommand.isEnabled = loaded
         commands.pauseCommand.isEnabled = loaded

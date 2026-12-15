@@ -13,7 +13,7 @@ settings:
     TARGETED_DEVICE_FAMILY: '1,2'
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     MARKETING_VERSION: '2.3.4'
-    CURRENT_PROJECT_VERSION: '12'
+    CURRENT_PROJECT_VERSION: '13'
 packages:
   FlamingoCore:
     path: Packages/FlamingoCore

@@ -93,7 +93,7 @@ import XCTest
     func testTrackNavigationAndSystemCommandAvailability() {
         player.play(track, in: [track, track, track], startingAt: 1)
         player.pause(immediate: true)
-        let commands = MPRemoteCommandCenter.shared()
+        let commands = player.systemSession.remoteCommandCenter
         XCTAssertTrue(commands.nextTrackCommand.isEnabled)
         XCTAssertTrue(commands.previousTrackCommand.isEnabled)
         XCTAssertTrue(player.next())
@@ -106,7 +106,7 @@ import XCTest
         XCTAssertTrue(player.previous())
         player.pause(immediate: true)
         XCTAssertEqual(player.queue.index, 1)
-        let info = MPNowPlayingInfoCenter.default().nowPlayingInfo
+        let info = player.systemSession.nowPlayingInfoCenter.nowPlayingInfo
         XCTAssertEqual(info?[MPNowPlayingInfoPropertyPlaybackQueueIndex] as? Int, 1)
         XCTAssertEqual(info?[MPNowPlayingInfoPropertyPlaybackQueueCount] as? Int, 3)
     }
@@ -149,11 +149,11 @@ import XCTest
         let sought = await until { abs(self.player.lyricPlaybackTime - 0.8) < 0.08 }
         XCTAssertTrue(sought)
         player.synchronizeSystemPlayback()
-        let info = MPNowPlayingInfoCenter.default().nowPlayingInfo
+        let info = player.systemSession.nowPlayingInfoCenter.nowPlayingInfo
         XCTAssertEqual(info?[MPMediaItemPropertyTitle] as? String, track.title)
         XCTAssertEqual((info?[MPNowPlayingInfoPropertyPlaybackRate] as? NSNumber)?.doubleValue, 0)
         XCTAssertEqual((info?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? NSNumber)?.doubleValue ?? -1, 0.8, accuracy: 0.08)
-        XCTAssertTrue(MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled)
+        XCTAssertTrue(player.systemSession.remoteCommandCenter.nextTrackCommand.isEnabled)
     }
 
     func testRapidSeeksKeepLatestAudioAndLyricPosition() async {
@@ -185,11 +185,14 @@ import XCTest
         player.pause(immediate: true)
         player.seek(to: 0.6)
         let before = player.queue.entries
+        let previousSession = player.systemSession
         NotificationCenter.default.post(name: AVAudioSession.mediaServicesWereResetNotification, object: AVAudioSession.sharedInstance())
         for _ in 0..<5 { await Task.yield() }
         XCTAssertEqual(player.queue.entries, before)
+        XCTAssertFalse(previousSession === player.systemSession)
+        XCTAssertEqual(player.systemSession.nowPlayingInfoCenter.nowPlayingInfo?[MPNowPlayingInfoPropertyExternalContentIdentifier] as? String, track.id.uuidString)
         XCTAssertFalse(player.isPlaying)
         XCTAssertEqual(player.elapsed, 0.6, accuracy: 0.08)
-        XCTAssertTrue(MPRemoteCommandCenter.shared().playCommand.isEnabled)
+        XCTAssertTrue(player.systemSession.remoteCommandCenter.playCommand.isEnabled)
     }
 }
